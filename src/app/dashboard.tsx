@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import {
   ActivityIndicator,
   Alert,
@@ -65,6 +65,15 @@ type LeaveRequest = {
   alasan: string;
   status: "Menunggu" | "Disetujui" | "Ditolak";
   created_at: string;
+};
+
+type AppNotification = {
+  id: string;
+  title: string;
+  message: string;
+  createdAt: string;
+  color: string;
+  read: boolean;
 };
 
 type Course = {
@@ -243,7 +252,17 @@ export default function Dashboard() {
   const [logoutError, setLogoutError] = useState("");
   const [clock, setClock] = useState(new Date());
   const [showNotificationPanel, setShowNotificationPanel] = useState(false);
-  const [notificationsRead, setNotificationsRead] = useState(false);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationFilter, setNotificationFilter] = useState<"all" | "unread">("all");
+  const [showAllNotifications, setShowAllNotifications] = useState(false);
+  const [markingNotificationId, setMarkingNotificationId] = useState<string | null>(null);
+  const initialNotificationToastShown = useRef(false);
+  const [toastTitle, setToastTitle] = useState("Pemberitahuan baru");
+  const [toastMessage, setToastMessage] = useState("");
+  const toastTranslateY = useRef(new Animated.Value(-190)).current;
+  const toastOpacity = useRef(new Animated.Value(0)).current;
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const leaveStatusCache = useRef(new Map<string, string>());
 
   const menuTranslateX = useRef(new Animated.Value(400)).current;
 
@@ -289,13 +308,22 @@ export default function Dashboard() {
 
   const loadLeaveRequests = useCallback(async () => {
     try {
+      const userId = auth?.session?.user?.id ?? auth?.user?.id;
+      if (!userId) {
+        setLeaveRequests([]);
+        return;
+      }
+
       const { data, error } = await supabase
         .from("leave_requests")
         .select("*")
+        .eq("user_id", userId)
         .order("created_at", { ascending: false });
 
       if (error) throw error;
-      setLeaveRequests((data ?? []) as LeaveRequest[]);
+      const requests = (data ?? []) as LeaveRequest[];
+      leaveStatusCache.current = new Map(requests.map((item) => [item.id, item.status]));
+      setLeaveRequests(requests);
     } catch (error) {
       console.error("Gagal mengambil pengajuan izin:", error);
     }
@@ -349,6 +377,17 @@ export default function Dashboard() {
     }
   }, [auth?.session?.user?.id]);
 
+  // Perbarui riwayat setiap kali halaman dashboard kembali difokuskan,
+  // misalnya setelah mahasiswa selesai mengirim surat dari halaman /surat.
+  useFocusEffect(
+    useCallback(() => {
+      if (auth?.role === "mahasiswa") {
+        void loadLeaveRequests();
+      }
+      return undefined;
+    }, [auth?.role, loadLeaveRequests])
+  );
+
   const refreshData = useCallback(async () => {
     setLoading(true);
     try {
@@ -379,6 +418,169 @@ export default function Dashboard() {
       void refreshData();
     }
   }, [auth?.loading, auth?.session, auth?.role, refreshData]);
+
+  const markNotificationAsRead = async (notificationId: string) => {
+    const currentUserId = auth?.session?.user?.id ?? auth?.user?.id;
+    if (!currentUserId || markingNotificationId) return;
+    setMarkingNotificationId(notificationId);
+    try {
+      const { data, error } = await supabase
+        .from("notifications")
+        .update({ is_read: true })
+        .eq("id", notificationId)
+        .eq("user_id", currentUserId)
+        .eq("is_read", false)
+        .select("id");
+      if (error) throw error;
+      if (!data || data.length === 0) {
+        // Reload the persisted value before reporting a possible RLS issue.
+        const { data: checkData, error: checkError } = await supabase
+          .from("notifications")
+          .select("id, is_read")
+          .eq("id", notificationId)
+          .eq("user_id", currentUserId)
+          .maybeSingle();
+        if (checkError) throw checkError;
+        if (!checkData?.is_read) {
+          throw new Error("Status baca tidak berubah. Periksa policy UPDATE notifications untuk akun ini.");
+        }
+      }
+      setNotifications((current) => current.map((item) =>
+        item.id === notificationId ? { ...item, read: true } : item
+      ));
+    } catch (error) {
+      console.error("Gagal menandai notifikasi mahasiswa:", error);
+      Alert.alert("Gagal", error instanceof Error ? error.message : "Notifikasi belum berhasil ditandai dibaca.");
+    } finally {
+      setMarkingNotificationId(null);
+    }
+  };
+
+  const showNotificationToast = useCallback((title: string, message: string) => {
+    setToastTitle(title);
+    setToastMessage(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTranslateY.setValue(-120);
+    toastOpacity.setValue(0);
+    Animated.parallel([
+      Animated.timing(toastTranslateY, { toValue: 0, duration: 300, useNativeDriver: true }),
+      Animated.timing(toastOpacity, { toValue: 1, duration: 220, useNativeDriver: true }),
+    ]).start();
+    toastTimer.current = setTimeout(() => {
+      Animated.parallel([
+        Animated.timing(toastTranslateY, { toValue: -190, duration: 220, useNativeDriver: true }),
+        Animated.timing(toastOpacity, { toValue: 0, duration: 220, useNativeDriver: true }),
+      ]).start();
+    }, 4500);
+  }, [toastOpacity, toastTranslateY]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  const notificationLoginUserId = auth?.session?.user?.id ?? auth?.user?.id;
+  useEffect(() => {
+    initialNotificationToastShown.current = false;
+  }, [notificationLoginUserId]);
+
+
+  // Sinkronkan perubahan status pengajuan ke daftar pengajuan mahasiswa.
+  // Notifikasi ditangani dari tabel notifications agar tetap tersedia saat offline.
+  useEffect(() => {
+    const userId = auth?.session?.user?.id ?? auth?.user?.id;
+    if (!userId || auth?.role !== "mahasiswa") return;
+
+    const channel = supabase
+      .channel(`student-leave-status-${userId}`)
+      .on("postgres_changes", {
+        event: "UPDATE",
+        schema: "public",
+        table: "leave_requests",
+        filter: `user_id=eq.${userId}`,
+      }, (payload) => {
+        const updated = payload.new as LeaveRequest;
+        if (!updated?.id) return;
+        leaveStatusCache.current.set(updated.id, updated.status);
+        setLeaveRequests((current) =>
+          current.map((item) => item.id === updated.id ? { ...item, ...updated } : item)
+        );
+      })
+      .subscribe();
+
+    return () => { void supabase.removeChannel(channel); };
+  }, [auth?.session?.user?.id, auth?.user?.id, auth?.role]);
+
+  // Muat notifikasi tersimpan saat mahasiswa login, lalu dengarkan notifikasi baru.
+  useEffect(() => {
+    const userId = auth?.session?.user?.id ?? auth?.user?.id;
+    if (!userId || auth?.role !== "mahasiswa") return;
+
+    let active = true;
+    const mapNotification = (item: any): AppNotification => ({
+      id: item.id,
+      title: item.title,
+      message: item.message,
+      createdAt: item.created_at,
+      color: item.type === "leave_rejected" ? C.red : item.type === "leave_approved" ? C.green : C.maroon,
+      read: Boolean(item.is_read),
+    });
+
+    const loadNotifications = async () => {
+      const { data, error } = await supabase
+        .from("notifications")
+        .select("id, title, message, type, is_read, created_at")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false });
+
+      if (error) {
+        console.error("Gagal memuat notifikasi mahasiswa:", error);
+        return;
+      }
+      if (!active) return;
+
+      const mapped = (data ?? []).map(mapNotification);
+      setNotifications(mapped);
+      const newestUnread = mapped.find((item) => !item.read);
+      if (newestUnread && !initialNotificationToastShown.current) {
+        initialNotificationToastShown.current = true;
+        showNotificationToast(newestUnread.title, newestUnread.message);
+      }
+    };
+
+    void loadNotifications();
+
+    const channel = supabase
+      .channel(`student-notifications-${userId}`)
+      .on("postgres_changes", {
+        event: "INSERT",
+        schema: "public",
+        table: "notifications",
+        filter: `user_id=eq.${userId}`,
+      }, (payload) => {
+        const notification = mapNotification(payload.new);
+        setNotifications((current) => {
+          if (current.some((item) => item.id === notification.id)) return current;
+          return [notification, ...current];
+        });
+        initialNotificationToastShown.current = true;
+        showNotificationToast(notification.title, notification.message);
+      })
+      .subscribe();
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(channel);
+    };
+  }, [auth?.session?.user?.id, auth?.user?.id, auth?.role, showNotificationToast]);
+
+  const filteredNotifications = notificationFilter === "unread"
+    ? notifications.filter((item) => !item.read)
+    : notifications;
+  const visibleNotifications = showAllNotifications
+    ? filteredNotifications
+    : filteredNotifications.slice(0, 10);
 
   const allCourses = useMemo(
     () => [...courses, ...practicalCourses],
@@ -682,9 +884,11 @@ export default function Dashboard() {
               >
                 <Text style={styles.notificationBell}>🔔</Text>
 
-                {!notificationsRead && (
+                {notifications.some((item) => !item.read) && (
                   <View style={styles.notificationBadge}>
-                    <Text style={styles.notificationBadgeText}>3</Text>
+                    <Text style={styles.notificationBadgeText}>
+                      {notifications.filter((item) => !item.read).length > 9 ? "9+" : notifications.filter((item) => !item.read).length}
+                    </Text>
                   </View>
                 )}
               </Pressable>
@@ -754,78 +958,95 @@ export default function Dashboard() {
                 </Pressable>
               </View>
 
-              <Pressable
-                style={styles.markAllButton}
-                onPress={() => setNotificationsRead(true)}
-              >
-                <Text style={styles.markAllText}>
-                  Tandai semua dibaca
-                </Text>
-              </Pressable>
-
-              <View style={styles.notificationItem}>
-                <View
-                  style={[
-                    styles.notificationDot,
-                    { backgroundColor: C.green },
-                  ]}
-                />
-
-                <View style={styles.notificationItemBody}>
-                  <Text style={styles.notificationItemTitle}>
-                    Presensi Berhasil
-                  </Text>
-                  <Text style={styles.notificationMessage}>
-                    Presensi mata kuliah yang Anda ikuti berhasil dicatat.
-                  </Text>
-                  <Text style={styles.notificationTime}>Baru saja</Text>
+              <View style={styles.notificationToolbar}>
+                <View style={styles.notificationTabs}>
+                  <Pressable
+                    style={[styles.notificationTab, notificationFilter === "all" && styles.notificationTabActive]}
+                    onPress={() => { setNotificationFilter("all"); setShowAllNotifications(false); }}
+                  >
+                    <Text style={[styles.notificationTabText, notificationFilter === "all" && styles.notificationTabTextActive]}>Semua ({notifications.length})</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.notificationTab, notificationFilter === "unread" && styles.notificationTabActive]}
+                    onPress={() => { setNotificationFilter("unread"); setShowAllNotifications(false); }}
+                  >
+                    <Text style={[styles.notificationTabText, notificationFilter === "unread" && styles.notificationTabTextActive]}>Belum dibaca ({notifications.filter((item) => !item.read).length})</Text>
+                  </Pressable>
                 </View>
+                <Pressable
+                  style={[styles.markAllButton, notifications.every((item) => item.read) && styles.markAllButtonDisabled]}
+                  disabled={notifications.every((item) => item.read)}
+                  onPress={async () => {
+                    const currentUserId = auth?.session?.user?.id ?? auth?.user?.id;
+                    if (!currentUserId) return;
+                    const unreadIds = notifications.filter((item) => !item.read).map((item) => item.id);
+                    if (unreadIds.length === 0) return;
+                    const { data, error } = await supabase
+                      .from("notifications")
+                      .update({ is_read: true })
+                      .eq("user_id", currentUserId)
+                      .in("id", unreadIds)
+                      .eq("is_read", false)
+                      .select("id");
+                    if (error) {
+                      console.error("Gagal menandai semua notifikasi mahasiswa:", error);
+                      Alert.alert("Gagal", error.message || "Notifikasi belum berhasil ditandai dibaca.");
+                      return;
+                    }
+                    const updatedIds = new Set((data ?? []).map((item: { id: string }) => item.id));
+                    if (updatedIds.size !== unreadIds.length) {
+                      Alert.alert("Belum semua diperbarui", "Sebagian notifikasi tidak berubah. Periksa policy UPDATE pada tabel notifications di Supabase.");
+                    }
+                    setNotifications((current) => current.map((item) =>
+                      updatedIds.has(item.id) ? { ...item, read: true } : item
+                    ));
+                  }}
+                >
+                  <Text style={styles.markAllText}>Tandai semua dibaca</Text>
+                </Pressable>
               </View>
 
-              <View style={styles.notificationItem}>
-                <View
-                  style={[
-                    styles.notificationDot,
-                    { backgroundColor: C.yellow },
-                  ]}
-                />
-
-                <View style={styles.notificationItemBody}>
-                  <Text style={styles.notificationItemTitle}>
-                    Pengajuan Izin Diproses
-                  </Text>
-                  <Text style={styles.notificationMessage}>
-                    Pengajuan izin Anda sedang menunggu keputusan admin.
-                  </Text>
-                  <Text style={styles.notificationTime}>Hari ini</Text>
-                </View>
-              </View>
-
-              <View style={styles.notificationItem}>
-                <View
-                  style={[
-                    styles.notificationDot,
-                    { backgroundColor: C.maroon },
-                  ]}
-                />
-
-                <View style={styles.notificationItemBody}>
-                  <Text style={styles.notificationItemTitle}>
-                    Login Berhasil
-                  </Text>
-                  <Text style={styles.notificationMessage}>
-                    Anda berhasil masuk ke AttendUMM sebagai mahasiswa.
-                    Selamat datang, {profile.nama}.
-                  </Text>
-                  <Text style={styles.notificationTime}>
-                    Saat masuk akun
-                  </Text>
-                </View>
-              </View>
-
-              <Text style={styles.notificationFootnote}>
-                Notifikasi contoh — belum terhubung ke database.
-              </Text>
+              <ScrollView style={styles.notificationList} showsVerticalScrollIndicator={false}>
+                {visibleNotifications.length === 0 ? (
+                  <Text style={styles.notificationEmpty}>{notificationFilter === "unread" ? "Tidak ada pemberitahuan yang belum dibaca." : "Belum ada pemberitahuan."}</Text>
+                ) : (
+                  visibleNotifications.map((notification) => (
+                    <Pressable
+                      key={notification.id}
+                      onPress={() => { if (!notification.read) void markNotificationAsRead(notification.id); }}
+                      disabled={markingNotificationId === notification.id}
+                      style={[styles.notificationItem, notification.read && styles.notificationItemRead]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${notification.title}, ${notification.read ? "sudah dibaca" : "belum dibaca"}. Tekan untuk menandai dibaca.`}
+                    >
+                      <View style={[styles.notificationDot, { backgroundColor: notification.read ? C.border : notification.color }]} />
+                      <View style={styles.notificationItemBody}>
+                        <View style={styles.notificationItemTitleRow}>
+                          <Text style={styles.notificationItemTitle}>{notification.title}</Text>
+                          <Text style={[styles.notificationReadLabel, notification.read && styles.notificationReadLabelDone]}>
+                            {markingNotificationId === notification.id ? "Menyimpan..." : notification.read ? "Dibaca" : "Baru · Tandai dibaca"}
+                          </Text>
+                        </View>
+                        <Text style={styles.notificationMessage}>{notification.message}</Text>
+                        <Text style={styles.notificationTime}>
+                          {new Date(notification.createdAt).toLocaleString("id-ID")}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  ))
+                )}
+                {filteredNotifications.length > 10 && (
+                  <Pressable
+                    style={styles.showAllButton}
+                    onPress={() => setShowAllNotifications((current) => !current)}
+                  >
+                    <Text style={styles.showAllButtonText}>
+                      {showAllNotifications ? "Tampilkan lebih sedikit" : `Lihat semua notifikasi ({filteredNotifications.length})`}
+                    </Text>
+                  </Pressable>
+                )}
+                <Text style={styles.notificationFootnote}>Notifikasi tersimpan di akun Anda dan diperbarui realtime saat aplikasi terbuka.</Text>
+              </ScrollView>
             </View>
           </View>
         </Modal>
@@ -1372,32 +1593,46 @@ export default function Dashboard() {
           </Pressable>
 
           {leaveRequests.length === 0 ? (
-            <Text style={styles.emptyText}>
-              Belum ada pengajuan izin.
-            </Text>
+            <View style={styles.leaveEmptyState}>
+              <Text style={styles.leaveEmptyTitle}>Belum ada pengajuan</Text>
+              <Text style={styles.leaveEmptyDescription}>
+                Pengajuan sakit atau izin yang kamu kirim akan tampil di sini beserta statusnya.
+              </Text>
+            </View>
           ) : (
-            leaveRequests.map((item) => (
-              <View key={item.id} style={styles.historyRow}>
-                <View style={styles.historyInfo}>
-                  <Text style={styles.historySubject}>
-                    {item.mata_kuliah} · {item.jenis_izin}
-                  </Text>
-                  <Text style={styles.historyDate}>{item.alasan}</Text>
-                  <Text style={styles.historyDate}>{item.tanggal}</Text>
+            leaveRequests.map((item) => {
+              const status = item.status || "Menunggu";
+              return (
+                <View key={item.id} style={styles.leaveHistoryCard}>
+                  <View style={styles.leaveHistoryMain}>
+                    <Text style={styles.historySubject}>
+                      {item.mata_kuliah || "Mata kuliah"} · {item.jenis_izin || "Pengajuan"}
+                    </Text>
+                    <Text style={styles.historyDate}>
+                      {item.alasan || "Tidak ada keterangan"}
+                    </Text>
+                    <Text style={styles.historyDate}>
+                      Tanggal pengajuan: {item.tanggal || "-"}
+                    </Text>
+                  </View>
+                  <View style={[
+                    styles.leaveStatusBadge,
+                    status === "Disetujui" && styles.leaveStatusApproved,
+                    status === "Menunggu" && styles.leaveStatusPending,
+                    status === "Ditolak" && styles.leaveStatusRejected,
+                  ]}>
+                    <Text style={[
+                      styles.leaveStatusText,
+                      status === "Disetujui" && styles.leaveStatusTextApproved,
+                      status === "Menunggu" && styles.leaveStatusTextPending,
+                      status === "Ditolak" && styles.leaveStatusTextRejected,
+                    ]}>
+                      {status === "Menunggu" ? "Menunggu" : status}
+                    </Text>
+                  </View>
                 </View>
-
-                <Text
-                  style={[
-                    styles.historyStatus,
-                    item.status === "Disetujui" && styles.statusPresent,
-                    item.status === "Menunggu" && styles.statusPermit,
-                    item.status === "Ditolak" && styles.statusAbsent,
-                  ]}
-                >
-                  {item.status}
-                </Text>
-              </View>
-            ))
+              );
+            })
           )}
         </View>
 
@@ -1499,6 +1734,23 @@ export default function Dashboard() {
           </View>
         </View>
       </Modal>
+      {toastMessage ? (
+        <Animated.View pointerEvents="none" style={[styles.toastContainer, { opacity: toastOpacity, transform: [{ translateY: toastTranslateY }] }]}>
+          <View style={styles.toastTopRow}>
+            <View style={styles.toastBrandRow}>
+              <View style={styles.toastIconWrap}>
+                <Text style={styles.toastIcon}>🔔</Text>
+              </View>
+              <Text style={styles.toastBrand}>AttendUMM</Text>
+            </View>
+            <View style={styles.toastStatusBadge}>
+              <Text style={styles.toastStatusText}>INFO</Text>
+            </View>
+          </View>
+          <Text style={styles.toastTitle} numberOfLines={2}>{toastTitle}</Text>
+          <Text style={styles.toastText}>{toastMessage}</Text>
+        </Animated.View>
+      ) : null}
     </View>
   );
 }
@@ -1631,7 +1883,7 @@ const styles = StyleSheet.create({
   },
   heroBottomText: {
     color: "rgba(255,255,255,0.8)",
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "800",
     letterSpacing: 1,
     flexWrap: "wrap",
@@ -2583,16 +2835,68 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
   },
   notificationDrawer: {
-    width: "88%",
-    maxWidth: 390,
+    width: "96%",
+    maxWidth: 640,
     height: "100%",
     backgroundColor: C.cream,
-    paddingTop: 58,
-    paddingHorizontal: 20,
+    paddingTop: 64,
+    paddingHorizontal: 30,
     paddingBottom: 24,
-    borderTopLeftRadius: 22,
-    borderBottomLeftRadius: 22,
+    borderTopLeftRadius: 24,
+    borderBottomLeftRadius: 24,
     elevation: 18,
+  },
+  notificationToolbar: {
+    paddingTop: 14,
+    paddingBottom: 8,
+    gap: 10,
+  },
+  notificationTabs: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  notificationTab: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 22,
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  notificationTabActive: {
+    backgroundColor: C.maroon,
+    borderColor: C.maroon,
+  },
+  notificationTabText: {
+    color: C.muted,
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  notificationTabTextActive: {
+    color: C.white,
+  },
+  markAllButtonDisabled: {
+    opacity: 0.4,
+  },
+  showAllButton: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 15,
+    marginTop: 4,
+    marginBottom: 8,
+    borderRadius: 12,
+    backgroundColor: C.soft,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  showAllButtonText: {
+    color: C.maroon,
+    fontSize: 14,
+    fontWeight: "900",
+  },
+  notificationList: {
+    flex: 1,
+    marginTop: 4,
   },
   notificationHeader: {
     flexDirection: "row",
@@ -2604,13 +2908,13 @@ const styles = StyleSheet.create({
   },
   notificationTitle: {
     color: C.text,
-    fontSize: 21,
+    fontSize: 25,
     fontWeight: "900",
   },
   notificationSubtitle: {
     color: C.muted,
-    fontSize: 12,
-    marginTop: 4,
+    fontSize: 14,
+    marginTop: 5,
   },
   notificationClose: {
     width: 36,
@@ -2628,7 +2932,7 @@ const styles = StyleSheet.create({
   markAllButton: {
     alignSelf: "flex-end",
     paddingVertical: 12,
-    paddingHorizontal: 4,
+    paddingHorizontal: 8,
   },
   markAllText: {
     color: C.maroon,
@@ -2637,14 +2941,38 @@ const styles = StyleSheet.create({
   },
   notificationItem: {
     flexDirection: "row",
-    gap: 12,
-    paddingVertical: 16,
-    paddingHorizontal: 12,
-    marginBottom: 10,
-    borderRadius: 14,
+    gap: 14,
+    paddingVertical: 22,
+    paddingHorizontal: 20,
+    marginBottom: 12,
+    borderRadius: 16,
     backgroundColor: C.white,
     borderWidth: 1,
     borderColor: C.border,
+  },
+  notificationItemRead: {
+    backgroundColor: C.softCream,
+    opacity: 0.78,
+  },
+  notificationItemTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  notificationReadLabel: {
+    color: C.maroon,
+    backgroundColor: C.soft,
+    fontSize: 12,
+    fontWeight: "900",
+    overflow: "hidden",
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 20,
+  },
+  notificationReadLabelDone: {
+    color: C.muted,
+    backgroundColor: C.cream,
   },
   notificationDot: {
     width: 9,
@@ -2657,20 +2985,100 @@ const styles = StyleSheet.create({
   },
   notificationItemTitle: {
     color: C.text,
-    fontSize: 14,
+    fontSize: 18,
     fontWeight: "900",
+    flex: 1,
   },
   notificationMessage: {
     color: C.muted,
-    fontSize: 12,
-    lineHeight: 18,
-    marginTop: 5,
+    fontSize: 16,
+    lineHeight: 24,
+    marginTop: 10,
   },
   notificationTime: {
     color: C.maroon,
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: "700",
-    marginTop: 8,
+    marginTop: 10,
+  },
+  notificationEmpty: {
+    color: C.muted,
+    textAlign: "center",
+    paddingVertical: 28,
+    fontSize: 15,
+  },
+  toastContainer: {
+    position: "absolute",
+    top: 58,
+    left: 16,
+    right: 16,
+    zIndex: 9999,
+    elevation: 20,
+    backgroundColor: C.white,
+    borderLeftWidth: 5,
+    borderLeftColor: C.maroon,
+    borderRadius: 16,
+    paddingVertical: 15,
+    paddingHorizontal: 18,
+    shadowColor: "#000",
+    shadowOpacity: 0.16,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
+  },
+  toastTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 9,
+  },
+  toastBrandRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+  },
+  toastIconWrap: {
+    width: 27,
+    height: 27,
+    borderRadius: 9,
+    backgroundColor: C.softCream,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  toastIcon: {
+    color: C.maroon,
+    fontSize: 19,
+    fontWeight: "900",
+    lineHeight: 22,
+  },
+  toastBrand: {
+    color: C.maroon,
+    fontSize: 14,
+    fontWeight: "900",
+  },
+  toastStatusBadge: {
+    backgroundColor: C.softCream,
+    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  toastStatusText: {
+    color: C.maroon,
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 0.6,
+  },
+  toastTitle: {
+    color: C.maroon,
+    fontSize: 15,
+    fontWeight: "900",
+    lineHeight: 21,
+    marginBottom: 4,
+  },
+  toastText: {
+    color: C.text,
+    fontSize: 14,
+    lineHeight: 21,
+    flexShrink: 1,
   },
   notificationFootnote: {
     color: C.muted,
@@ -2678,4 +3086,40 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: 12,
   },
+  leaveHistoryCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 14,
+    padding: 16,
+    marginTop: 12,
+    borderRadius: 14,
+    backgroundColor: C.softCream,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  leaveHistoryMain: { flex: 1, gap: 5 },
+  leaveEmptyState: {
+    marginTop: 14,
+    padding: 18,
+    borderRadius: 14,
+    backgroundColor: C.softCream,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  leaveEmptyTitle: { color: C.text, fontSize: 15, fontWeight: "900" },
+  leaveEmptyDescription: { color: C.muted, fontSize: 13, lineHeight: 19, marginTop: 5 },
+  leaveStatusBadge: {
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    alignSelf: "center",
+  },
+  leaveStatusPending: { backgroundColor: C.yellowBg },
+  leaveStatusApproved: { backgroundColor: C.greenBg },
+  leaveStatusRejected: { backgroundColor: C.redBg },
+  leaveStatusText: { fontSize: 12, fontWeight: "900" },
+  leaveStatusTextPending: { color: C.yellow },
+  leaveStatusTextApproved: { color: C.green },
+  leaveStatusTextRejected: { color: C.red },
 });
