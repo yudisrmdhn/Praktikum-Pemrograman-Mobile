@@ -49,7 +49,13 @@ export default function SignupScreen() {
     try {
       setLoading(true);
 
-      const data = await signUp(email, password, nama, nim, prodi);
+      const data = await signUp(
+        email,
+        password,
+        nama,
+        nim,
+        prodi,
+      );
 
       if (data.user && !data.session) {
         Alert.alert(
