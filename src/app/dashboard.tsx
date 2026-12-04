@@ -1,656 +1,2667 @@
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
 import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useRouter } from "expo-router";
+import {
+  ActivityIndicator,
   Alert,
+  Animated,
+  Modal,
   Pressable,
   ScrollView,
+  StyleSheet,
   Text,
+  TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
-import {
-  getStudents,
-  type Student as ApiStudent,
-} from "../services/api";
-import { styles } from "./styles";
+import { LinearGradient } from "expo-linear-gradient";
 
-type AttendanceStatus = "Hadir" | "Izin" | "Alpha";
+import { AuthContext } from "../contexts/AuthContext";
+import { addAttendance, getAttendance } from "../services/attendance";
+import { supabase } from "../services/supabase";
 
-interface Student {
-  name: string;
+const C = {
+  maroon: "#641E32",
+  dark: "#421321",
+  burgundy: "#873D52",
+  cream: "#F7F1E8",
+  white: "#FFFFFF",
+  text: "#382D2D",
+  muted: "#897B77",
+  border: "#E9DED8",
+  soft: "#F3E8E9",
+  softCream: "#FBF8F3",
+  green: "#287A50",
+  greenBg: "#EAF5EE",
+  yellow: "#A87520",
+  yellowBg: "#FFF5E3",
+  red: "#B42318",
+  redBg: "#FEF0EF",
+};
+
+type Attendance = {
+  id: string;
+  user_id: string;
   nim: string;
-  status: AttendanceStatus;
-}
+  mata_kuliah: string;
+  status: "Hadir" | "Izin" | "Alpha";
+  created_at: string;
+  tanggal?: string;
+};
 
-interface Attendance {
-  id: number;
-  subject: string;
-  meeting: string;
-  status: AttendanceStatus;
-}
+type LeaveRequest = {
+  id: string;
+  user_id: string;
+  nim: string;
+  mata_kuliah: string;
+  tanggal: string;
+  jenis_izin: "Sakit" | "Izin";
+  alasan: string;
+  status: "Menunggu" | "Disetujui" | "Ditolak";
+  created_at: string;
+};
 
-interface Course {
-  id: number;
+type Course = {
+  id: number | string;
   day: string;
   name: string;
-}
+  startTime: string;
+  endTime: string;
+  time: string;
+  className: string;
+  room: string;
+};
 
-const students: Student[] = [
-  {
-    name: "Salzabilla Aurelia Maheswari",
-    nim: "202410370110283",
-    status: "Hadir",
-  },
-  {
-    name: "Putri Nurnikmatus Suharnani",
-    nim: "202410370110292",
-    status: "Hadir",
-  },
-  {
-    name: "Gagah Yudhistira Ramadhan",
-    nim: "202410370110323",
-    status: "Izin",
-  },
-];
+type ScheduleRow = {
+  id: number;
+  user_id: string;
+  hari: string;
+  mata_kuliah: string;
+  jenis: string;
+  waktu_mulai: string;
+  waktu_selesai: string;
+  kelas: string | null;
+  laboratorium: string | null;
+  ruangan: string | null;
+};
 
-const attendanceData: Attendance[] = [
+const courses: Course[] = [
   {
     id: 1,
-    subject: "Prak Pemrograman Web",
-    meeting: "Pertemuan 1",
-    status: "Hadir",
+    day: "Senin",
+    name: "Piranti Cerdas",
+    startTime: "10:20",
+    endTime: "12:00",
+    time: "10.20–12.00",
+    className: "B",
+    room: "612 (GKB III)",
   },
   {
     id: 2,
-    subject: "Piranti Cerdas B",
-    meeting: "Pertemuan 1",
-    status: "Hadir",
+    day: "Senin",
+    name: "Pemrograman Fungsional",
+    startTime: "13:00",
+    endTime: "14:40",
+    time: "13.00–14.40",
+    className: "E",
+    room: "612 (GKB III)",
   },
   {
     id: 3,
-    subject: "Pemrograman Fungsional E",
-    meeting: "Pertemuan 1",
-    status: "Hadir",
+    day: "Selasa",
+    name: "Pemrograman Mobile",
+    startTime: "07:00",
+    endTime: "08:40",
+    time: "07.00–08.40",
+    className: "C",
+    room: "403 (GKB II)",
+  },
+  {
+    id: 4,
+    day: "Selasa",
+    name: "Metode Penelitian",
+    startTime: "13:00",
+    endTime: "14:40",
+    time: "13.00–14.40",
+    className: "E",
+    room: "3082 (GKB II)",
+  },
+  {
+    id: 5,
+    day: "Rabu",
+    name: "Pemrograman Web",
+    startTime: "07:00",
+    endTime: "08:40",
+    time: "07.00–08.40",
+    className: "D",
+    room: "403 (GKB II)",
+  },
+  {
+    id: 6,
+    day: "Rabu",
+    name: "Pengantar Game",
+    startTime: "10:20",
+    endTime: "12:00",
+    time: "10.20–12.00",
+    className: "B",
+    room: "3082 (GKB II)",
+  },
+  {
+    id: 7,
+    day: "Kamis",
+    name: "Etika dan Profesi",
+    startTime: "11:10",
+    endTime: "14:40",
+    time: "11.10–14.40",
+    className: "I",
+    room: "215 (GKB I)",
   },
 ];
 
-const courses: Course[] = [
-  { id: 1, day: "Senin", name: "Prak Pemrograman Web" },
-  { id: 2, day: "Senin", name: "Piranti Cerdas B" },
-  { id: 3, day: "Senin", name: "Pemrograman Fungsional E" },
-  { id: 4, day: "Senin", name: "Prak Pemrograman Fungsional" },
-  { id: 5, day: "Selasa", name: "Pemrograman Mobile C" },
-  { id: 6, day: "Selasa", name: "Prak Pemrograman Mobile" },
-  { id: 7, day: "Selasa", name: "Metopen E" },
-  { id: 8, day: "Rabu", name: "Pemrograman Web D" },
-  { id: 9, day: "Rabu", name: "Pengantar Game B" },
-  { id: 10, day: "Kamis", name: "Etika & Profesi I" },
-];
+const days = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
 
-const days = ["Senin", "Selasa", "Rabu", "Kamis"];
+const getTodayName = () =>
+  [
+    "Minggu",
+    "Senin",
+    "Selasa",
+    "Rabu",
+    "Kamis",
+    "Jumat",
+    "Sabtu",
+  ][new Date().getDay()];
 
-function getTotalPresent() {
-  return students.filter(
-    (student) => student.status === "Hadir"
-  ).length;
-}
+const getLocalDate = () => {
+  const date = new Date();
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
 
-function getTotalStatus(status: AttendanceStatus) {
-  return students.filter(
-    (student) => student.status === status
-  ).length;
-}
-
-function getAttendancePercentage() {
-  return students.length === 0
-    ? 0
-    : Math.round(
-        (getTotalPresent() / students.length) * 100
-      );
-}
-
-function getStatusColor(status: AttendanceStatus) {
-  switch (status) {
-    case "Hadir":
-      return "#3F7D58";
-    case "Izin":
-      return "#C28A32";
-    case "Alpha":
-      return "#B35C44";
-  }
-}
-
-// TASK 3: CUSTOM PROMISE RESOLVE DAN REJECT
-
-function processAttendance(courseName: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      if (courseName.trim() === "") {
-        reject(
-          new Error("Silakan pilih mata kuliah terlebih dahulu!")
-        );
-      } else {
-        resolve(
-          `Presensi ${courseName} berhasil dilakukan.`
-        );
-      }
-    }, 1000);
+const formatDate = (date: Date) =>
+  date.toLocaleDateString("id-ID", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
   });
-}
 
-export default function Index() {
+const isWithinCourseTime = (course: Course) => {
+  const now = new Date();
+  const current = now.getHours() * 60 + now.getMinutes();
+  const [sh, sm] = course.startTime.split(":").map(Number);
+  const [eh, em] = course.endTime.split(":").map(Number);
+
+  return current >= sh * 60 + sm && current < eh * 60 + em;
+};
+
+const getCourseTimeStatus = (course: Course) => {
+  const now = new Date();
+  const current = now.getHours() * 60 + now.getMinutes();
+  const [sh, sm] = course.startTime.split(":").map(Number);
+  const [eh, em] = course.endTime.split(":").map(Number);
+
+  if (current < sh * 60 + sm) return "Belum dimulai";
+  if (current < eh * 60 + em) return "Berlangsung";
+  return "Selesai";
+};
+
+export default function Dashboard() {
   const router = useRouter();
+  const auth = useContext(AuthContext);
+  const profile = auth?.profile;
 
-  // Mengambil data mahasiswa dari halaman Login
-  const { nama, nim, prodi } = useLocalSearchParams<{
-    nama: string;
-    nim: string;
-    prodi: string;
-  }>();
+  const { width } = useWindowDimensions();
 
-  const [selectedDay, setSelectedDay] = useState("Senin");
-  const [selectedCourse, setSelectedCourse] = useState("");
-  const [isPresent, setIsPresent] = useState(false);
+  const [selectedDay, setSelectedDay] = useState(() =>
+    days.includes(getTodayName()) ? getTodayName() : "Senin"
+  );
+  const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
 
-  const [showStudents, setShowStudents] = useState(false);
-  const [showApiStudents, setShowApiStudents] = useState(false);
+  const [attendance, setAttendance] = useState<Attendance[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [practicalCourses, setPracticalCourses] = useState<Course[]>([]);
 
-  const [apiStudents, setApiStudents] = useState<ApiStudent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [leaveSubmitting, setLeaveSubmitting] = useState(false);
 
-  // TASK 2: CUSTOM ASYNC FUNCTION DAN PRE-BUILT ASYNC FUNCTION
+  const [showLeaveForm, setShowLeaveForm] = useState(false);
+  const [leaveType, setLeaveType] = useState<"Sakit" | "Izin">("Sakit");
+  const [leaveReason, setLeaveReason] = useState("");
+
+  const [menuMounted, setMenuMounted] = useState(false);
+  const [logoutModalVisible, setLogoutModalVisible] = useState(false);
+  const [logoutLoading, setLogoutLoading] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+  const [clock, setClock] = useState(new Date());
+  const [showNotificationPanel, setShowNotificationPanel] = useState(false);
+  const [notificationsRead, setNotificationsRead] = useState(false);
+
+  const menuTranslateX = useRef(new Animated.Value(400)).current;
+
+  const sidebarWidth = Math.min(width * 0.82, 380);
+
+  const openMenu = () => {
+    setMenuMounted(true);
+    menuTranslateX.setValue(sidebarWidth);
+
+    requestAnimationFrame(() => {
+      Animated.timing(menuTranslateX, {
+        toValue: 0,
+        duration: 280,
+        useNativeDriver: true,
+      }).start();
+    });
+  };
+
+  const closeMenu = () => {
+    Animated.timing(menuTranslateX, {
+      toValue: sidebarWidth,
+      duration: 250,
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished) setMenuMounted(false);
+    });
+  };
 
   useEffect(() => {
-    async function loadStudents() {
-      try {
-        const data = await getStudents();
-        setApiStudents(data);
-      } catch (error) {
-        console.log("Gagal mengambil data:", error);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    loadStudents();
+    const interval = setInterval(() => setClock(new Date()), 30000);
+    return () => clearInterval(interval);
   }, []);
 
-  const coursesByDay = courses.filter(
-    (course) => course.day === selectedDay
+  const loadAttendance = useCallback(async () => {
+    try {
+      const data = await getAttendance();
+      setAttendance((data ?? []) as Attendance[]);
+    } catch (error) {
+      console.error("Gagal mengambil presensi:", error);
+      Alert.alert("Gagal", "Tidak dapat mengambil riwayat presensi.");
+    }
+  }, []);
+
+  const loadLeaveRequests = useCallback(async () => {
+    try {
+      const { data, error } = await supabase
+        .from("leave_requests")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      if (error) throw error;
+      setLeaveRequests((data ?? []) as LeaveRequest[]);
+    } catch (error) {
+      console.error("Gagal mengambil pengajuan izin:", error);
+    }
+  }, []);
+
+  const loadSchedules = useCallback(async () => {
+    const userId = auth?.session?.user?.id;
+
+    if (!userId) {
+      setPracticalCourses([]);
+      return;
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from("schedules")
+        .select(
+          "id, user_id, hari, mata_kuliah, jenis, waktu_mulai, waktu_selesai, kelas, laboratorium, ruangan"
+        )
+        .eq("user_id", userId)
+        .eq("jenis", "praktikum")
+        .order("waktu_mulai", { ascending: true });
+
+      if (error) throw error;
+
+      const mappedSchedules: Course[] = ((data ?? []) as ScheduleRow[]).map(
+        (item) => {
+          const startTime = item.waktu_mulai.slice(0, 5);
+          const endTime = item.waktu_selesai.slice(0, 5);
+          const room = [item.laboratorium, item.ruangan]
+            .filter(Boolean)
+            .join(" · ");
+
+          return {
+            id: `praktikum-${item.id}`,
+            day: item.hari,
+            name: `Praktikum ${item.mata_kuliah}`,
+            startTime,
+            endTime,
+            time: `${startTime.replace(":", ".")}–${endTime.replace(":", ".")}`,
+            className: item.kelas || "-",
+            room: room || "-",
+          };
+        }
+      );
+
+      setPracticalCourses(mappedSchedules);
+    } catch (error) {
+      console.error("Gagal mengambil jadwal praktikum:", error);
+      Alert.alert("Gagal", "Tidak dapat mengambil jadwal praktikum.");
+    }
+  }, [auth?.session?.user?.id]);
+
+  const refreshData = useCallback(async () => {
+    setLoading(true);
+    try {
+      await Promise.all([
+        loadAttendance(),
+        loadLeaveRequests(),
+        loadSchedules(),
+      ]);
+    } finally {
+      setLoading(false);
+    }
+  }, [loadAttendance, loadLeaveRequests, loadSchedules]);
+
+  useEffect(() => {
+    if (!auth || auth.loading) return;
+
+    if (!auth.session) {
+      router.replace("/login");
+      return;
+    }
+
+    if (auth.role === "admin") {
+      router.replace("/login");
+      return;
+    }
+
+    if (auth.role === "mahasiswa") {
+      void refreshData();
+    }
+  }, [auth?.loading, auth?.session, auth?.role, refreshData]);
+
+  const allCourses = useMemo(
+    () => [...courses, ...practicalCourses],
+    [practicalCourses]
   );
 
-  function handleDaySelect(day: string) {
+  const coursesByDay = useMemo(
+    () =>
+      allCourses
+        .filter((course) => course.day === selectedDay)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime)),
+    [allCourses, selectedDay]
+  );
+
+  const handleDaySelect = (day: string) => {
     setSelectedDay(day);
-    setSelectedCourse("");
-    setIsPresent(false);
-  }
+    setSelectedCourse(null);
+    setShowLeaveForm(false);
+  };
 
-  function handleCourseSelect(courseName: string) {
-    setSelectedCourse(courseName);
-    setIsPresent(false);
-  }
+  const handleCourseSelect = (course: Course) => {
+    setSelectedCourse(course);
+    setShowLeaveForm(false);
+    setLeaveReason("");
+  };
 
-  // TASK 3: THEN DAN CATCH MENANGANI HASIL PROMISE
-  
-  function handleAttendance() {
-    processAttendance(selectedCourse)
-      .then((result) => {
-        setIsPresent(true);
-        Alert.alert("Presensi Berhasil", result);
-      })
-      .catch((error: Error) => {
-        Alert.alert("Presensi Gagal", error.message);
+  const getCourseAttendance = (courseName: string) => {
+    const today = getLocalDate();
+
+    const existing = attendance.find((item) => {
+      const sameCourse = item.mata_kuliah === courseName;
+      const sameDate = item.tanggal
+        ? item.tanggal === today
+        : new Date(item.created_at).toDateString() ===
+          new Date().toDateString();
+
+      return sameCourse && sameDate;
+    });
+
+    if (existing) return existing.status;
+
+    const request = leaveRequests.find(
+      (item) => item.mata_kuliah === courseName && item.tanggal === today
+    );
+
+    if (request?.status === "Menunggu") return "Menunggu";
+    if (request?.status === "Disetujui") return "Izin";
+    if (request?.status === "Ditolak") return "Ditolak";
+
+    return null;
+  };
+
+  const handleAttendance = async () => {
+    if (!selectedCourse) {
+      Alert.alert("Peringatan", "Pilih mata kuliah terlebih dahulu.");
+      return;
+    }
+
+    if (selectedDay !== getTodayName()) {
+      Alert.alert(
+        "Tidak Bisa Presensi",
+        "Presensi hanya bisa dilakukan pada jadwal hari ini."
+      );
+      return;
+    }
+
+    if (!profile?.nim) {
+      Alert.alert("Gagal", "NIM mahasiswa tidak ditemukan.");
+      return;
+    }
+
+    if (!isWithinCourseTime(selectedCourse)) {
+      Alert.alert(
+        "Di Luar Waktu Presensi",
+        "Presensi hanya tersedia selama jam perkuliahan berlangsung."
+      );
+      return;
+    }
+
+    const existingStatus = getCourseAttendance(selectedCourse.name);
+
+    if (existingStatus) {
+      Alert.alert(
+        "Presensi Tidak Tersedia",
+        `Status mata kuliah ini: ${existingStatus}.`
+      );
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+      await addAttendance(profile.nim, selectedCourse.name, "Hadir");
+      await refreshData();
+
+      Alert.alert(
+        "Presensi Berhasil",
+        `Presensi ${selectedCourse.name} berhasil disimpan.`
+      );
+      setSelectedCourse(null);
+    } catch (error) {
+      console.error("Gagal menyimpan presensi:", error);
+      Alert.alert(
+        "Presensi Gagal",
+        error instanceof Error
+          ? error.message
+          : "Terjadi kesalahan saat menyimpan presensi."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLeaveRequest = async () => {
+    if (!selectedCourse) {
+      Alert.alert("Peringatan", "Pilih mata kuliah terlebih dahulu.");
+      return;
+    }
+
+    if (!profile?.nim || !auth?.user?.id) {
+      Alert.alert("Gagal", "Data akun mahasiswa tidak ditemukan.");
+      return;
+    }
+
+    if (!leaveReason.trim()) {
+      Alert.alert(
+        "Keterangan Kosong",
+        "Tuliskan alasan pengajuan terlebih dahulu."
+      );
+      return;
+    }
+
+    if (selectedDay !== getTodayName()) {
+      Alert.alert(
+        "Tidak Bisa Mengajukan",
+        "Pengajuan hanya bisa dilakukan untuk jadwal hari ini."
+      );
+      return;
+    }
+
+    const existingStatus = getCourseAttendance(selectedCourse.name);
+
+    if (existingStatus) {
+      Alert.alert(
+        "Pengajuan Tidak Tersedia",
+        `Mata kuliah ini sudah memiliki status: ${existingStatus}.`
+      );
+      return;
+    }
+
+    try {
+      setLeaveSubmitting(true);
+
+      const { error } = await supabase.from("leave_requests").insert({
+        user_id: auth.user.id,
+        nim: profile.nim,
+        mata_kuliah: selectedCourse.name,
+        tanggal: getLocalDate(),
+        jenis_izin: leaveType,
+        alasan: leaveReason.trim(),
+        status: "Menunggu",
       });
+
+      if (error) throw error;
+
+      await refreshData();
+
+      Alert.alert(
+        "Pengajuan Terkirim",
+        "Pengajuan berhasil dikirim dan sedang menunggu persetujuan admin."
+      );
+
+      setShowLeaveForm(false);
+      setLeaveReason("");
+      setSelectedCourse(null);
+    } catch (error) {
+      console.error("Gagal mengirim pengajuan:", error);
+      Alert.alert(
+        "Pengajuan Gagal",
+        error instanceof Error
+          ? error.message
+          : "Terjadi kesalahan saat mengirim pengajuan."
+      );
+    } finally {
+      setLeaveSubmitting(false);
+    }
+  };
+
+  const handleLogout = () => {
+    closeMenu();
+    setLogoutError("");
+    setLogoutModalVisible(true);
+  };
+
+  const confirmLogout = async () => {
+    if (logoutLoading) return;
+
+    try {
+      setLogoutLoading(true);
+      setLogoutError("");
+
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+
+      setLogoutModalVisible(false);
+      router.replace("/login");
+    } catch (error) {
+      console.error("Logout gagal:", error);
+      setLogoutError(
+        error instanceof Error
+          ? error.message
+          : "Terjadi kesalahan saat keluar dari akun."
+      );
+    } finally {
+      setLogoutLoading(false);
+    }
+  };
+
+  const navigate = (path: "/profil" | "/riwayat" | "/") => {
+    closeMenu();
+    router.push(path);
+  };
+
+  const totalHadir = attendance.filter(
+    (item) => item.status === "Hadir"
+  ).length;
+
+  const totalIzin = attendance.filter(
+    (item) => item.status === "Izin"
+  ).length;
+
+  const totalAlpha = attendance.filter(
+    (item) => item.status === "Alpha"
+  ).length;
+
+  const totalAttendance = attendance.length;
+
+  const percentage =
+    totalAttendance === 0
+      ? 0
+      : Math.round((totalHadir / totalAttendance) * 100);
+
+  if (!auth || auth.loading || loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color={C.maroon} />
+        <Text style={styles.loadingText}>Memuat data AttendUMM...</Text>
+      </View>
+    );
   }
 
-  // Membuka halaman riwayat
-  function handleOpenHistory() {
-    router.push("/riwayat" as any);
-  }
-
-  // Membuka halaman profil sekaligus mengirim data mahasiswa
-  function handleOpenProfile() {
-    router.push({
-      pathname: "/profil",
-      params: {
-        nama: nama || "",
-        nim: nim || "",
-        prodi: prodi || "",
-      },
-    } as any);
-  }
-
-  // Keluar dari akun dan kembali ke halaman login
-  function handleLogout() {
-    router.replace("/login" as any);
+  if (!auth.session || !profile) {
+    return (
+      <View style={styles.center}>
+        <Text style={styles.emptyText}>
+          Profil mahasiswa tidak ditemukan.
+        </Text>
+        <Pressable
+          onPress={() => router.replace("/login")}
+          style={styles.primaryButton}
+        >
+          <Text style={styles.buttonText}>Kembali ke Login</Text>
+        </Pressable>
+      </View>
+    );
   }
 
   return (
-    <ScrollView
-      style={styles.container}
-      showsVerticalScrollIndicator={false}
-    >
-      {/* HEADER */}
-      <View style={styles.header}>
-        <Text style={styles.title}>AttendUMM</Text>
-        <Text style={styles.subtitle}>
-          Aplikasi Presensi Mahasiswa UMM
-        </Text>
-      </View>
-
-      {/* PROFIL MAHASISWA */}
-      <View style={styles.studentCard}>
-        <Text style={styles.label}>Mahasiswa</Text>
-
-        <Text style={styles.profileName}>
-          {nama || "Nama Mahasiswa"}
-        </Text>
-
-        <Text style={styles.nim}>
-          NIM: {nim || "-"}
-        </Text>
-
-        <Text style={styles.nim}>
-          Program Studi: {prodi || "-"}
-        </Text>
-      </View>
-
-      {/* RINGKASAN PRESENSI */}
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>
-          Ringkasan Presensi
-        </Text>
-
-        <View style={styles.summaryContainer}>
-          <View style={styles.summaryCard}>
-            <Text style={styles.summaryNumber}>
-              {getTotalPresent()}
-            </Text>
-            <Text style={styles.summaryLabel}>Hadir</Text>
-          </View>
-
-          <View style={styles.summaryCard}>
-            <Text style={styles.summaryNumber}>
-              {getTotalStatus("Izin")}
-            </Text>
-            <Text style={styles.summaryLabel}>Izin</Text>
-          </View>
-
-          <View style={styles.summaryCard}>
-            <Text style={styles.summaryNumber}>
-              {getTotalStatus("Alpha")}
-            </Text>
-            <Text style={styles.summaryLabel}>Alpha</Text>
-          </View>
-        </View>
-
-        <View style={styles.percentageCard}>
-          <Text style={styles.percentageLabel}>
-            Persentase Kehadiran
-          </Text>
-          <Text style={styles.percentageNumber}>
-            {getAttendancePercentage()}%
-          </Text>
-        </View>
-      </View>
-
-      {/* JADWAL DAN PRESENSI */}
-      <View style={styles.courseCard}>
-        <Text style={styles.courseTitle}>
-          Pilih Jadwal Presensi
-        </Text>
-
-        <Text style={styles.selectLabel}>Pilih Hari</Text>
-
-        <View style={styles.dayContainer}>
-          {days.map((day) => (
-            <Pressable
-              key={day}
-              style={[
-                styles.dayButton,
-                selectedDay === day &&
-                  styles.selectedDayButton,
-              ]}
-              onPress={() => handleDaySelect(day)}
-            >
-              <Text
-                style={[
-                  styles.dayButtonText,
-                  selectedDay === day &&
-                    styles.selectedDayButtonText,
-                ]}
-              >
-                {day}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        <Text style={styles.selectLabel}>
-          Mata Kuliah Hari {selectedDay}
-        </Text>
-
-        {coursesByDay.length === 0 ? (
-          <Text style={styles.nim}>
-            Tidak ada jadwal kuliah pada hari ini.
-          </Text>
-        ) : (
-          coursesByDay.map((course) => (
-            <Pressable
-              key={course.id}
-              style={[
-                styles.courseOption,
-                selectedCourse === course.name &&
-                  styles.selectedCourse,
-              ]}
-              onPress={() => handleCourseSelect(course.name)}
-            >
-              <Text
-                style={[
-                  styles.courseOptionText,
-                  selectedCourse === course.name &&
-                    styles.selectedCourseText,
-                ]}
-              >
-                {course.name}
-              </Text>
-            </Pressable>
-          ))
-        )}
-
-        {selectedCourse !== "" && (
-          <View style={styles.presenceBox}>
-            <Text style={styles.selectedSubject}>
-              {selectedCourse}
-            </Text>
-
-            <Text style={styles.nim}>Pertemuan 1</Text>
-
-            <View style={styles.presenceStatusRow}>
-              <Text style={styles.statusLabel}>
-                Status Presensi
-              </Text>
-
-              <Text
-                style={[
-                  styles.presenceStatus,
-                  {
-                    color: isPresent ? "#3F7D58" : "#B35C44",
-                  },
-                ]}
-              >
-                {isPresent ? "Hadir" : "Belum Presensi"}
-              </Text>
-            </View>
-
-            <Pressable
-              style={[
-                styles.attendanceButton,
-                isPresent &&
-                  styles.disabledAttendanceButton,
-              ]}
-              onPress={handleAttendance}
-              disabled={isPresent}
-            >
-              <Text style={styles.attendanceButtonText}>
-                {isPresent
-                  ? "✓ SUDAH PRESENSI"
-                  : "PRESENSI SEKARANG"}
-              </Text>
-            </Pressable>
-          </View>
-        )}
-      </View>
-
-      {/* DAFTAR MAHASISWA UMM */}
-      <View style={styles.courseCard}>
-        <Pressable
-          style={styles.dropdownHeader}
-          onPress={() => setShowStudents(!showStudents)}
+    <View style={styles.screen}>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* HEADER */}
+        <LinearGradient
+          colors={[C.dark, C.maroon, C.burgundy]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.hero}
         >
-          <Text style={styles.courseTitle}>
-            Daftar Mahasiswa UMM
-          </Text>
-
-          <Text style={styles.dropdownIcon}>
-            {showStudents ? "▲" : "▼"}
-          </Text>
-        </Pressable>
-
-        {showStudents && (
-          <View style={styles.tableContainer}>
-            <View style={styles.tableHeader}>
-              <Text
-                style={[
-                  styles.tableHeaderText,
-                  styles.nameColumn,
-                ]}
-              >
-                Nama Mahasiswa
-              </Text>
-
-              <Text
-                style={[
-                  styles.tableHeaderText,
-                  styles.nimColumn,
-                ]}
-              >
-                NIM
-              </Text>
-
-              <Text
-                style={[
-                  styles.tableHeaderText,
-                  styles.statusColumn,
-                ]}
-              >
-                Status
-              </Text>
+          <View style={styles.headerTop}>
+            <View style={styles.brandRow}>
+              <View style={styles.logo}>
+                <Text style={styles.logoText}>A</Text>
+              </View>
+              <View>
+                <Text style={styles.brandName}>AttendUMM</Text>
+                <Text style={styles.brandCaption}>STUDENT PORTAL</Text>
+              </View>
             </View>
 
-            {students.map((student) => (
-              <View
-                key={student.nim}
-                style={styles.tableRow}
+            <View style={styles.headerActions}>
+              <Pressable
+                onPress={() => setShowNotificationPanel(true)}
+                style={({ pressed }) => [
+                  styles.notificationButton,
+                  pressed && styles.menuTogglePressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Buka pemberitahuan"
               >
-                <Text
-                  style={[
-                    styles.tableName,
-                    styles.nameColumn,
-                  ]}
-                  numberOfLines={2}
-                >
-                  {student.name}
-                </Text>
+                <Text style={styles.notificationBell}>🔔</Text>
 
-                <Text
-                  style={[
-                    styles.tableNim,
-                    styles.nimColumn,
-                  ]}
-                  numberOfLines={2}
-                >
-                  {student.nim}
-                </Text>
+                {!notificationsRead && (
+                  <View style={styles.notificationBadge}>
+                    <Text style={styles.notificationBadgeText}>3</Text>
+                  </View>
+                )}
+              </Pressable>
 
+              <Pressable
+                onPress={openMenu}
+                style={({ pressed }) => [
+                  styles.menuToggleButton,
+                  pressed && styles.menuTogglePressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Buka menu navigasi"
+              >
+                <Text style={styles.menuToggleIcon}>☰</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          <View style={styles.heroBody}>
+            <Text style={styles.heroEyebrow}>
+              UNIVERSITAS MUHAMMADIYAH MALANG
+            </Text>
+            <Text style={styles.heroTitle}>Selamat datang,</Text>
+            <Text style={styles.heroName}>{profile.nama}</Text>
+            <Text style={styles.heroDescription}>
+              Pantau jadwal dan kehadiran perkuliahanmu di sini.
+            </Text>
+          </View>
+
+          <View style={styles.heroBottom}>
+            <Text style={styles.heroBottomText}>
+              PRESENSI DIGITAL MAHASISWA INFORMATIKA UMM
+            </Text>
+          </View>
+        </LinearGradient>
+
+        {/* NOTIFICATION DRAWER */}
+        <Modal
+          visible={showNotificationPanel}
+          transparent
+          animationType="fade"
+          statusBarTranslucent
+          onRequestClose={() => setShowNotificationPanel(false)}
+        >
+          <View style={styles.notificationOverlay}>
+            <Pressable
+              style={styles.notificationBackdrop}
+              onPress={() => setShowNotificationPanel(false)}
+            />
+
+            <View style={styles.notificationDrawer}>
+              <View style={styles.notificationHeader}>
+                <View>
+                  <Text style={styles.notificationTitle}>
+                    Pemberitahuan
+                  </Text>
+                  <Text style={styles.notificationSubtitle}>
+                    Informasi aktivitas akun Anda
+                  </Text>
+                </View>
+
+                <Pressable
+                  onPress={() => setShowNotificationPanel(false)}
+                  style={styles.notificationClose}
+                >
+                  <Text style={styles.notificationCloseText}>×</Text>
+                </Pressable>
+              </View>
+
+              <Pressable
+                style={styles.markAllButton}
+                onPress={() => setNotificationsRead(true)}
+              >
+                <Text style={styles.markAllText}>
+                  Tandai semua dibaca
+                </Text>
+              </Pressable>
+
+              <View style={styles.notificationItem}>
                 <View
                   style={[
-                    styles.statusColumn,
-                    styles.statusCell,
+                    styles.notificationDot,
+                    { backgroundColor: C.green },
                   ]}
-                >
-                  <Text
-                    style={[
-                      styles.statusBadge,
-                      {
-                        color: getStatusColor(student.status),
-                      },
-                    ]}
-                  >
-                    {student.status}
+                />
+
+                <View style={styles.notificationItemBody}>
+                  <Text style={styles.notificationItemTitle}>
+                    Presensi Berhasil
+                  </Text>
+                  <Text style={styles.notificationMessage}>
+                    Presensi mata kuliah yang Anda ikuti berhasil dicatat.
+                  </Text>
+                  <Text style={styles.notificationTime}>Baru saja</Text>
+                </View>
+              </View>
+
+              <View style={styles.notificationItem}>
+                <View
+                  style={[
+                    styles.notificationDot,
+                    { backgroundColor: C.yellow },
+                  ]}
+                />
+
+                <View style={styles.notificationItemBody}>
+                  <Text style={styles.notificationItemTitle}>
+                    Pengajuan Izin Diproses
+                  </Text>
+                  <Text style={styles.notificationMessage}>
+                    Pengajuan izin Anda sedang menunggu keputusan admin.
+                  </Text>
+                  <Text style={styles.notificationTime}>Hari ini</Text>
+                </View>
+              </View>
+
+              <View style={styles.notificationItem}>
+                <View
+                  style={[
+                    styles.notificationDot,
+                    { backgroundColor: C.maroon },
+                  ]}
+                />
+
+                <View style={styles.notificationItemBody}>
+                  <Text style={styles.notificationItemTitle}>
+                    Login Berhasil
+                  </Text>
+                  <Text style={styles.notificationMessage}>
+                    Anda berhasil masuk ke AttendUMM sebagai mahasiswa.
+                    Selamat datang, {profile.nama}.
+                  </Text>
+                  <Text style={styles.notificationTime}>
+                    Saat masuk akun
                   </Text>
                 </View>
               </View>
-            ))}
-          </View>
-        )}
-      </View>
 
-      {/* DATA MAHASISWA EXTERNAL API */}
-      <View style={styles.courseCard}>
-        <Pressable
-          style={styles.dropdownHeader}
-          onPress={() =>
-            setShowApiStudents(!showApiStudents)
-          }
+              <Text style={styles.notificationFootnote}>
+                Notifikasi contoh — belum terhubung ke database.
+              </Text>
+            </View>
+          </View>
+        </Modal>
+
+        {/* SIDEBAR */}
+        <Modal
+          visible={menuMounted}
+          transparent
+          animationType="none"
+          statusBarTranslucent
+          onRequestClose={closeMenu}
         >
-          <Text style={styles.courseTitle}>
-            Data Mahasiswa dari External API
-          </Text>
+          <View style={styles.sidebarOverlay}>
+            <Pressable
+              style={styles.sidebarBackdrop}
+              onPress={closeMenu}
+            />
 
-          <Text style={styles.dropdownIcon}>
-            {showApiStudents ? "▲" : "▼"}
-          </Text>
-        </Pressable>
-
-        {showApiStudents && (
-          <View style={styles.tableContainer}>
-            <View style={styles.apiTableHeader}>
-              <Text
-                style={[
-                  styles.tableHeaderText,
-                  styles.apiNameColumn,
-                ]}
-              >
-                Nama
-              </Text>
-
-              <Text
-                style={[
-                  styles.tableHeaderText,
-                  styles.apiEmailColumn,
-                ]}
-              >
-                Email
-              </Text>
-            </View>
-
-            {loading ? (
-              <Text style={styles.nim}>
-                Memuat data...
-              </Text>
-            ) : apiStudents.length === 0 ? (
-              <Text style={styles.nim}>
-                Data gagal dimuat. Periksa koneksi internet.
-              </Text>
-            ) : (
-              apiStudents.map((student) => (
-                <View
-                  key={student.id}
-                  style={styles.apiTableRow}
-                >
-                  <Text
-                    style={[
-                      styles.apiName,
-                      styles.apiNameColumn,
-                    ]}
-                    numberOfLines={2}
-                  >
-                    {student.name}
-                  </Text>
-
-                  <Text
-                    style={[
-                      styles.apiEmail,
-                      styles.apiEmailColumn,
-                    ]}
-                    numberOfLines={2}
-                  >
-                    {student.email}
-                  </Text>
-                </View>
-              ))
-            )}
-          </View>
-        )}
-      </View>
-
-      {/* RIWAYAT PRESENSI */}
-      <View style={styles.courseCard}>
-        <Text style={styles.courseTitle}>
-          Riwayat Presensi
-        </Text>
-
-        {attendanceData.map((attendance) => (
-          <View
-            key={attendance.id}
-            style={styles.historyRow}
-          >
-            <View style={styles.historyInfo}>
-              <Text style={styles.historySubject}>
-                {attendance.subject}
-              </Text>
-
-              <Text style={styles.nim}>
-                {attendance.meeting}
-              </Text>
-            </View>
-
-            <Text
+            <Animated.View
               style={[
-                styles.historyStatus,
+                styles.sidebar,
                 {
-                  color: getStatusColor(attendance.status),
+                  width: sidebarWidth,
+                  transform: [{ translateX: menuTranslateX }],
                 },
               ]}
             >
-              {attendance.status}
+              <View style={styles.sidebarHeader}>
+                <View style={styles.sidebarBrand}>
+                  <View style={styles.sidebarLogo}>
+                    <Text style={styles.sidebarLogoText}>A</Text>
+                  </View>
+
+                  <View>
+                    <Text style={styles.sidebarBrandName}>
+                      AttendUMM
+                    </Text>
+                    <Text style={styles.sidebarBrandCaption}>
+                      STUDENT PORTAL
+                    </Text>
+                  </View>
+                </View>
+
+                <Pressable
+                  onPress={closeMenu}
+                  style={styles.sidebarClose}
+                >
+                  <Text style={styles.sidebarCloseText}>×</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.sidebarUser}>
+                <Text style={styles.sidebarUserLabel}>
+                  MAHASISWA
+                </Text>
+                <Text style={styles.sidebarUserName}>
+                  {profile.nama}
+                </Text>
+                <Text style={styles.sidebarUserNim}>
+                  {profile.nim || "-"}
+                </Text>
+              </View>
+
+              <Text style={styles.sidebarSectionTitle}>
+                MENU NAVIGASI
+              </Text>
+
+              <Pressable
+                style={[styles.sidebarItem, styles.sidebarItemActive]}
+                onPress={closeMenu}
+              >
+                <Text style={styles.sidebarItemIcon}>⌂</Text>
+                <Text style={styles.sidebarItemTextActive}>
+                  Dashboard
+                </Text>
+                <View style={styles.sidebarActiveIndicator} />
+              </Pressable>
+
+              <Pressable
+                style={styles.sidebarItem}
+                onPress={() => navigate("/riwayat")}
+              >
+                <Text style={styles.sidebarItemIcon}>▤</Text>
+                <Text style={styles.sidebarItemText}>
+                  Riwayat Presensi
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={styles.sidebarItem}
+                onPress={() => navigate("/profil")}
+              >
+                <Text style={styles.sidebarItemIcon}>◉</Text>
+                <Text style={styles.sidebarItemText}>
+                  Profil Saya
+                </Text>
+              </Pressable>
+
+              <View style={styles.sidebarBottom}>
+                <View style={styles.sidebarDivider} />
+
+                <Pressable
+                  style={styles.sidebarLogout}
+                  onPress={handleLogout}
+                >
+                  <Text style={styles.sidebarLogoutIcon}>↪</Text>
+                  <Text style={styles.sidebarLogoutText}>
+                    Keluar dari akun
+                  </Text>
+                </Pressable>
+
+                <Text style={styles.sidebarCopyright}>
+                  © 2026 AttendUMM
+                </Text>
+              </View>
+            </Animated.View>
+          </View>
+        </Modal>
+
+        <View style={styles.dateBar}>
+          <Text style={styles.navDate}>{formatDate(clock)}</Text>
+        </View>
+
+        {/* PROFILE INFORMATION */}
+        <View style={styles.profileCard}>
+          <View style={styles.profileAvatar}>
+            <Text style={styles.profileAvatarText}>
+              {(profile.nama || "M").charAt(0).toUpperCase()}
             </Text>
           </View>
-        ))}
-      </View>
 
-      {/* NAVIGASI APLIKASI */}
-      <View style={styles.courseCard}>
-        <Text style={styles.courseTitle}>
-          Navigasi Aplikasi
-        </Text>
+          <View style={styles.profileInfo}>
+            <Text style={styles.profileLabel}>
+              INFORMASI MAHASISWA
+            </Text>
+            <Text style={styles.profileName}>{profile.nama}</Text>
+            <Text style={styles.profileDetail}>
+              NIM: {profile.nim || "-"}
+            </Text>
+            <Text style={styles.profileDetail}>
+              Program Studi: {profile.prodi || "-"}
+            </Text>
+          </View>
+        </View>
 
-        {/* PUSH: Membuka halaman riwayat */}
-        <Pressable
-          style={styles.attendanceButton}
-          onPress={handleOpenHistory}
-        >
-          <Text style={styles.attendanceButtonText}>
-            LIHAT HALAMAN RIWAYAT
+        {/* ATTENDANCE SUMMARY */}
+        <View style={styles.sectionHeading}>
+          <View style={styles.sectionMark} />
+          <Text style={styles.sectionTitle}>Ringkasan Presensi</Text>
+        </View>
+
+        <View style={styles.summaryContainer}>
+          <View style={styles.summaryCard}>
+            <Text style={styles.summaryNumber}>{totalHadir}</Text>
+            <Text style={styles.summaryLabel}>Hadir</Text>
+            <View style={[styles.summaryDot, { backgroundColor: C.green }]} />
+          </View>
+
+          <View style={styles.summaryCard}>
+            <Text style={styles.summaryNumber}>{totalIzin}</Text>
+            <Text style={styles.summaryLabel}>Izin</Text>
+            <View style={[styles.summaryDot, { backgroundColor: C.yellow }]} />
+          </View>
+
+          <View style={styles.summaryCard}>
+            <Text style={styles.summaryNumber}>{totalAlpha}</Text>
+            <Text style={styles.summaryLabel}>Alpha</Text>
+            <View style={[styles.summaryDot, { backgroundColor: C.red }]} />
+          </View>
+        </View>
+
+        {/* PERCENTAGE */}
+        <View style={styles.percentageCard}>
+          <View style={styles.percentageHeader}>
+            <View>
+              <Text style={styles.percentageTitle}>
+                Persentase Kehadiran
+              </Text>
+              <Text style={styles.percentageSubtitle}>
+                Total catatan presensi
+              </Text>
+            </View>
+            <Text style={styles.percentageNumber}>{percentage}%</Text>
+          </View>
+
+          <View style={styles.progressBackground}>
+            <View
+              style={[
+                styles.progressFill,
+                { width: `${percentage}%` },
+              ]}
+            />
+          </View>
+        </View>
+
+        {/* SCHEDULE */}
+        <View style={styles.card}>
+          <View style={styles.sectionHeading}>
+            <View style={styles.sectionMark} />
+            <Text style={styles.sectionTitle}>
+              Presensi Perkuliahan
+            </Text>
+          </View>
+
+          <Text style={styles.cardDescription}>
+            Pilih jadwal mata kuliah untuk melihat status dan melakukan
+            presensi.
           </Text>
-        </Pressable>
 
-        {/* PUSH: Membuka profil sambil mengirim data mahasiswa */}
-        <Pressable
-          style={[
-            styles.attendanceButton,
-            styles.profileNavigationButton,
-          ]}
-          onPress={handleOpenProfile}
-        >
-          <Text style={styles.attendanceButtonText}>
-            BUKA HALAMAN PROFIL
-          </Text>
-        </Pressable>
+          <View style={styles.todayInfo}>
+            <Text style={styles.todayInfoLabel}>HARI INI</Text>
+            <Text style={styles.todayInfoValue}>{getTodayName()}</Text>
+          </View>
 
-        {/* REPLACE: Kembali ke login */}
-        <Pressable
-          style={[
-            styles.attendanceButton,
-            { backgroundColor: "#B71C1C" },
-          ]}
-          onPress={handleLogout}
-        >
-          <Text style={styles.attendanceButtonText}>
-            LOGOUT
-          </Text>
-        </Pressable>
-      </View>
-    </ScrollView>
+          <Text style={styles.label}>Pilih Hari Perkuliahan</Text>
+
+          <View style={styles.dayContainer}>
+            {days.map((day) => {
+              const active = selectedDay === day;
+              const today = getTodayName() === day;
+
+              return (
+                <Pressable
+                  key={day}
+                  style={[
+                    styles.dayButton,
+                    active && styles.selectedDayButton,
+                  ]}
+                  onPress={() => handleDaySelect(day)}
+                >
+                  <Text
+                    style={[
+                      styles.dayText,
+                      active && styles.selectedDayText,
+                    ]}
+                  >
+                    {day.substring(0, 3)}
+                  </Text>
+                  {today && (
+                    <View
+                      style={[
+                        styles.dayIndicator,
+                        active && styles.activeDayIndicator,
+                      ]}
+                    />
+                  )}
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={styles.scheduleTitleRow}>
+            <Text style={styles.label}>Jadwal Hari {selectedDay}</Text>
+            <Text style={styles.courseCount}>
+              {coursesByDay.length} Mata Kuliah
+            </Text>
+          </View>
+
+          {coursesByDay.length === 0 ? (
+            <View style={styles.emptySchedule}>
+              <Text style={styles.emptyScheduleIcon}>▤</Text>
+              <Text style={styles.emptyScheduleTitle}>
+                Tidak Ada Jadwal
+              </Text>
+              <Text style={styles.emptyScheduleText}>
+                Tidak ada mata kuliah yang terdaftar pada hari ini.
+              </Text>
+            </View>
+          ) : (
+            coursesByDay.map((course) => {
+              const selected = selectedCourse?.id === course.id;
+              const isToday = selectedDay === getTodayName();
+              const timeStatus = getCourseTimeStatus(course);
+              const attendanceStatus = getCourseAttendance(course.name);
+
+              return (
+                <Pressable
+                  key={course.id}
+                  onPress={() => handleCourseSelect(course)}
+                  style={[
+                    styles.courseCard,
+                    selected && styles.selectedCourseCard,
+                  ]}
+                >
+                  <View style={styles.courseTopRow}>
+                    <View style={styles.courseNameContainer}>
+                      <Text
+                        style={[
+                          styles.courseName,
+                          selected && styles.selectedCourseName,
+                        ]}
+                      >
+                        {course.name}
+                      </Text>
+                      <Text style={styles.courseTime}>
+                        {course.time}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.statusBadge,
+                        attendanceStatus === "Hadir" && styles.presentBadge,
+                        attendanceStatus === "Izin" && styles.permitBadge,
+                        attendanceStatus === "Alpha" && styles.alphaBadge,
+                        attendanceStatus === "Menunggu" && styles.pendingBadge,
+                        attendanceStatus === "Ditolak" && styles.rejectedBadge,
+                        !attendanceStatus && styles.notTodayBadge,
+                      ]}
+                    >
+                      <Text style={styles.statusBadgeText}>
+                        {attendanceStatus || (isToday ? timeStatus : "Jadwal")}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.courseInfoRow}>
+                    <Text style={styles.courseInfo}>
+                      Kelas {course.className}
+                    </Text>
+                    <Text style={styles.courseInfo}>{course.room}</Text>
+                  </View>
+
+                  {selected && (
+                    <Text style={styles.selectedIndicator}>
+                      MATA KULIAH DIPILIH
+                    </Text>
+                  )}
+                </Pressable>
+              );
+            })
+          )}
+
+          {/* SELECTED COURSE */}
+          {selectedCourse && (
+            <View style={styles.actionBox}>
+              <Text style={styles.actionEyebrow}>
+                DETAIL PERKULIAHAN
+              </Text>
+              <Text style={styles.actionTitle}>
+                {selectedCourse.name}
+              </Text>
+              <Text style={styles.actionSubtitle}>
+                {selectedCourse.time} · Kelas {selectedCourse.className} ·{" "}
+                {selectedCourse.room}
+              </Text>
+
+              {getCourseAttendance(selectedCourse.name) ? (
+                <View style={styles.alreadyStatusBox}>
+                  <Text style={styles.alreadyStatusText}>
+                    Status: {getCourseAttendance(selectedCourse.name)}
+                  </Text>
+                  <Text style={styles.alreadyStatusDescription}>
+                    Mata kuliah ini sudah memiliki catatan kehadiran atau
+                    pengajuan izin.
+                  </Text>
+                </View>
+              ) : selectedDay !== getTodayName() ? (
+                <View style={styles.infoBox}>
+                  <Text style={styles.infoText}>
+                    Kamu hanya dapat melakukan presensi pada jadwal hari ini.
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  {isWithinCourseTime(selectedCourse) ? (
+                    <Pressable
+                      style={[
+                        styles.primaryButton,
+                        submitting && styles.disabledButton,
+                      ]}
+                      onPress={handleAttendance}
+                      disabled={submitting}
+                    >
+                      <Text style={styles.buttonText}>
+                        {submitting ? "MENYIMPAN..." : "ABSEN SEKARANG"}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <View style={styles.infoBox}>
+                      <Text style={styles.infoText}>
+                        {getCourseTimeStatus(selectedCourse) ===
+                        "Belum dimulai"
+                          ? "Presensi belum dibuka. Tunggu sampai jam perkuliahan dimulai."
+                          : "Waktu presensi sudah berakhir."}
+                      </Text>
+                    </View>
+                  )}
+
+                  <Pressable
+                    style={styles.leaveButton}
+                    onPress={() => {
+                      setShowLeaveForm(!showLeaveForm);
+                      setLeaveReason("");
+                    }}
+                  >
+                    <Text style={styles.leaveButtonText}>
+                      {showLeaveForm
+                        ? "TUTUP FORM IZIN"
+                        : "AJUKAN SAKIT / IZIN"}
+                    </Text>
+                  </Pressable>
+                </>
+              )}
+
+              {showLeaveForm &&
+                !getCourseAttendance(selectedCourse.name) && (
+                  <View style={styles.leaveForm}>
+                    <Text style={styles.formTitle}>
+                      Pengajuan Sakit / Izin
+                    </Text>
+
+                    <Text style={styles.label}>Jenis Pengajuan</Text>
+
+                    <View style={styles.leaveTypeContainer}>
+                      {(["Sakit", "Izin"] as const).map((type) => (
+                        <Pressable
+                          key={type}
+                          style={[
+                            styles.leaveTypeButton,
+                            leaveType === type && styles.selectedLeaveType,
+                          ]}
+                          onPress={() => setLeaveType(type)}
+                        >
+                          <Text
+                            style={[
+                              styles.leaveTypeText,
+                              leaveType === type &&
+                                styles.selectedLeaveTypeText,
+                            ]}
+                          >
+                            {type}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+
+                    <Text style={styles.label}>Keterangan</Text>
+
+                    <TextInput
+                      style={styles.reasonInput}
+                      placeholder="Tuliskan alasan sakit atau izin..."
+                      placeholderTextColor={C.muted}
+                      multiline
+                      textAlignVertical="top"
+                      value={leaveReason}
+                      onChangeText={setLeaveReason}
+                    />
+
+                    <Text style={styles.formNote}>
+                      Pengajuan akan diperiksa oleh admin. Status kehadiran
+                      belum berubah menjadi Izin sebelum disetujui.
+                    </Text>
+
+                    <Pressable
+                      style={[
+                        styles.primaryButton,
+                        leaveSubmitting && styles.disabledButton,
+                      ]}
+                      onPress={handleLeaveRequest}
+                      disabled={leaveSubmitting}
+                    >
+                      <Text style={styles.buttonText}>
+                        {leaveSubmitting
+                          ? "MENGIRIM..."
+                          : "KIRIM PENGAJUAN"}
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
+            </View>
+          )}
+        </View>
+
+        {/* ATTENDANCE HISTORY */}
+        <View style={styles.card}>
+          <View style={styles.sectionHeading}>
+            <View style={styles.sectionMark} />
+            <Text style={styles.sectionTitle}>Riwayat Presensi</Text>
+          </View>
+
+          {attendance.length === 0 ? (
+            <Text style={styles.emptyText}>
+              Belum ada riwayat presensi.
+            </Text>
+          ) : (
+            attendance.map((item) => (
+              <View key={item.id} style={styles.historyRow}>
+                <View style={styles.historyInfo}>
+                  <Text style={styles.historySubject}>
+                    {item.mata_kuliah}
+                  </Text>
+                  <Text style={styles.historyDate}>
+                    {new Date(item.created_at).toLocaleString("id-ID")}
+                  </Text>
+                </View>
+
+                <Text
+                  style={[
+                    styles.historyStatus,
+                    item.status === "Hadir" && styles.statusPresent,
+                    item.status === "Izin" && styles.statusPermit,
+                    item.status === "Alpha" && styles.statusAbsent,
+                  ]}
+                >
+                  {item.status}
+                </Text>
+              </View>
+            ))
+          )}
+
+          <Pressable
+            style={styles.outlineButton}
+            onPress={refreshData}
+            disabled={loading}
+          >
+            <Text style={styles.outlineButtonText}>
+              {loading ? "MEMUAT..." : "REFRESH RIWAYAT"}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* LEAVE HISTORY */}
+        <View style={styles.card}>
+          <View style={styles.sectionHeading}>
+            <View style={styles.sectionMark} />
+            <Text style={styles.sectionTitle}>
+              Pengajuan Sakit / Izin
+            </Text>
+          </View>
+
+          {leaveRequests.length === 0 ? (
+            <Text style={styles.emptyText}>
+              Belum ada pengajuan izin.
+            </Text>
+          ) : (
+            leaveRequests.map((item) => (
+              <View key={item.id} style={styles.historyRow}>
+                <View style={styles.historyInfo}>
+                  <Text style={styles.historySubject}>
+                    {item.mata_kuliah} · {item.jenis_izin}
+                  </Text>
+                  <Text style={styles.historyDate}>{item.alasan}</Text>
+                  <Text style={styles.historyDate}>{item.tanggal}</Text>
+                </View>
+
+                <Text
+                  style={[
+                    styles.historyStatus,
+                    item.status === "Disetujui" && styles.statusPresent,
+                    item.status === "Menunggu" && styles.statusPermit,
+                    item.status === "Ditolak" && styles.statusAbsent,
+                  ]}
+                >
+                  {item.status}
+                </Text>
+              </View>
+            ))
+          )}
+        </View>
+
+        {/* FOOTER */}
+        <View style={styles.footer}>
+          <View style={styles.footerInner}>
+            <View style={styles.footerTop}>
+              <View style={styles.footerBrandRow}>
+                <View style={styles.footerLogo}>
+                  <Text style={styles.footerLogoText}>A</Text>
+                </View>
+                <View>
+                  <Text style={styles.footerBrand}>AttendUMM</Text>
+                  <Text style={styles.footerDescription}>
+                    Student Portal
+                  </Text>
+                </View>
+              </View>
+
+              <Text style={styles.footerUniversity}>
+                UNIVERSITAS MUHAMMADIYAH MALANG
+              </Text>
+            </View>
+
+            <View style={styles.footerDivider} />
+
+            <Text style={styles.copyright}>
+              © 2026 AttendUMM. All rights reserved.
+            </Text>
+          </View>
+        </View>
+      </ScrollView>
+
+      {/* LOGOUT CONFIRMATION */}
+      <Modal
+        visible={logoutModalVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => {
+          if (!logoutLoading) setLogoutModalVisible(false);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.logoutModal}>
+            <View style={styles.logoutIconContainer}>
+              <Text style={styles.logoutModalIcon}>↪</Text>
+            </View>
+
+            <Text style={styles.logoutModalTitle}>
+              Keluar dari AttendUMM?
+            </Text>
+            <Text style={styles.logoutModalDescription}>
+              Apakah Anda yakin ingin mengakhiri sesi akun ini? Anda perlu
+              login kembali untuk mengakses AttendUMM.
+            </Text>
+
+            {logoutError !== "" && (
+              <View style={styles.logoutErrorBox}>
+                <Text style={styles.logoutErrorText}>
+                  {logoutError}
+                </Text>
+              </View>
+            )}
+
+            <View style={styles.logoutModalActions}>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.cancelLogoutButton,
+                  pressed && styles.modalButtonPressed,
+                ]}
+                onPress={() => {
+                  setLogoutModalVisible(false);
+                  setLogoutError("");
+                }}
+                disabled={logoutLoading}
+              >
+                <Text style={styles.cancelLogoutText}>Batal</Text>
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.confirmLogoutButton,
+                  pressed && styles.modalButtonPressed,
+                  logoutLoading && styles.disabledButton,
+                ]}
+                onPress={confirmLogout}
+                disabled={logoutLoading}
+              >
+                {logoutLoading ? (
+                  <ActivityIndicator color={C.white} size="small" />
+                ) : (
+                  <Text style={styles.confirmLogoutText}>
+                    Ya, Keluar
+                  </Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  screen: {
+    flex: 1,
+    backgroundColor: C.cream,
+  },
+  container: {
+    flex: 1,
+  },
+  content: {
+    paddingHorizontal: 24,
+    paddingTop: 24,
+    paddingBottom: 40,
+    width: "100%",
+  },
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: C.cream,
+    padding: 20,
+  },
+  loadingText: {
+    marginTop: 12,
+    color: C.muted,
+    fontSize: 15,
+  },
+
+  // HEADER
+  hero: {
+    borderRadius: 24,
+    padding: 28,
+    marginBottom: 18,
+    overflow: "hidden",
+  },
+  headerTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  brandRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  logo: {
+    width: 52,
+    height: 52,
+    borderRadius: 15,
+    backgroundColor: "rgba(255,255,255,0.17)",
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.25)",
+  },
+  logoText: {
+    fontSize: 28,
+    color: C.white,
+    fontWeight: "900",
+  },
+  brandName: {
+    color: C.white,
+    fontSize: 22,
+    fontWeight: "900",
+  },
+  brandCaption: {
+    color: "rgba(255,255,255,0.8)",
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 1.6,
+    marginTop: 3,
+  },
+  menuToggleButton: {
+    width: 50,
+    height: 50,
+    borderRadius: 15,
+    backgroundColor: "rgba(255,255,255,0.16)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.28)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  menuTogglePressed: {
+    backgroundColor: "rgba(255,255,255,0.28)",
+    transform: [{ scale: 0.96 }],
+  },
+  menuToggleIcon: {
+    color: C.white,
+    fontSize: 26,
+    fontWeight: "700",
+  },
+  heroBody: {
+    marginTop: 32,
+  },
+  heroEyebrow: {
+    color: "rgba(255,255,255,0.78)",
+    fontSize: 13,
+    fontWeight: "800",
+    letterSpacing: 1.5,
+    marginBottom: 14,
+  },
+  heroTitle: {
+    color: C.white,
+    fontSize: 30,
+    fontWeight: "700",
+  },
+  heroName: {
+    color: C.white,
+    fontSize: 34,
+    fontWeight: "900",
+    marginTop: 4,
+  },
+  heroDescription: {
+    color: "rgba(255,255,255,0.88)",
+    fontSize: 16,
+    lineHeight: 24,
+    marginTop: 14,
+  },
+  heroBottom: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    borderTopWidth: 1,
+    borderTopColor: "rgba(255,255,255,0.2)",
+    marginTop: 30,
+    paddingTop: 16,
+  },
+  heroBottomText: {
+    color: "rgba(255,255,255,0.8)",
+    fontSize: 12,
+    fontWeight: "800",
+    letterSpacing: 1,
+    flexWrap: "wrap",
+    flexShrink: 1,
+  },
+
+  // SIDEBAR
+  sidebarOverlay: {
+    flex: 1,
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    backgroundColor: "rgba(30,10,17,0.48)",
+  },
+  sidebarBackdrop: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: "rgba(30,10,17,0.48)",
+  },
+  sidebar: {
+    height: "100%",
+    backgroundColor: C.white,
+    paddingHorizontal: 24,
+    paddingTop: 55,
+    paddingBottom: 25,
+    borderTopLeftRadius: 22,
+    borderBottomLeftRadius: 22,
+    shadowColor: C.dark,
+    shadowOffset: { width: -5, height: 0 },
+    shadowOpacity: 0.18,
+    shadowRadius: 18,
+    elevation: 15,
+  },
+  sidebarHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingBottom: 23,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  sidebarBrand: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  sidebarLogo: {
+    width: 50,
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: C.maroon,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sidebarLogoText: {
+    color: C.white,
+    fontSize: 27,
+    fontWeight: "900",
+  },
+  sidebarBrandName: {
+    color: C.dark,
+    fontSize: 20,
+    fontWeight: "900",
+  },
+  sidebarBrandCaption: {
+    color: C.muted,
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 1.4,
+    marginTop: 3,
+  },
+  sidebarClose: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: C.cream,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sidebarCloseText: {
+    color: C.maroon,
+    fontSize: 30,
+    lineHeight: 34,
+  },
+  sidebarUser: {
+    backgroundColor: C.cream,
+    borderRadius: 14,
+    padding: 18,
+    marginTop: 24,
+    marginBottom: 28,
+  },
+  sidebarUserLabel: {
+    color: C.burgundy,
+    fontSize: 12,
+    fontWeight: "900",
+    letterSpacing: 1.2,
+  },
+  sidebarUserName: {
+    color: C.dark,
+    fontSize: 18,
+    fontWeight: "800",
+    marginTop: 8,
+  },
+  sidebarUserNim: {
+    color: C.muted,
+    fontSize: 14,
+    marginTop: 4,
+  },
+  sidebarSectionTitle: {
+    color: C.muted,
+    fontSize: 12,
+    fontWeight: "900",
+    letterSpacing: 1.5,
+    marginBottom: 12,
+  },
+  sidebarItem: {
+    minHeight: 58,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    marginBottom: 8,
+  },
+  sidebarItemActive: {
+    backgroundColor: C.cream,
+  },
+  sidebarItemIcon: {
+    width: 34,
+    color: C.burgundy,
+    fontSize: 22,
+  },
+  sidebarItemText: {
+    flex: 1,
+    color: C.text,
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  sidebarItemTextActive: {
+    flex: 1,
+    color: C.maroon,
+    fontSize: 16,
+    fontWeight: "900",
+  },
+  sidebarActiveIndicator: {
+    width: 4,
+    height: 26,
+    borderRadius: 5,
+    backgroundColor: C.maroon,
+  },
+  sidebarBottom: {
+    marginTop: "auto",
+  },
+  sidebarDivider: {
+    height: 1,
+    backgroundColor: C.border,
+    marginBottom: 17,
+  },
+  sidebarLogout: {
+    minHeight: 56,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    backgroundColor: C.cream,
+  },
+  sidebarLogoutIcon: {
+    color: C.maroon,
+    fontSize: 23,
+    fontWeight: "800",
+  },
+  sidebarLogoutText: {
+    color: C.maroon,
+    fontSize: 15,
+    fontWeight: "800",
+  },
+  sidebarCopyright: {
+    color: C.muted,
+    fontSize: 12,
+    textAlign: "center",
+    marginTop: 20,
+  },
+
+  dateBar: {
+    alignItems: "flex-end",
+    marginBottom: 16,
+    paddingHorizontal: 3,
+  },
+  navDate: {
+    color: C.muted,
+    fontSize: 14,
+    fontWeight: "600",
+  },
+
+  // PROFILE
+  profileCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: C.white,
+    borderRadius: 18,
+    padding: 22,
+    marginBottom: 26,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  profileAvatar: {
+    width: 72,
+    height: 72,
+    borderRadius: 22,
+    backgroundColor: C.soft,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 18,
+  },
+  profileAvatarText: {
+    color: C.maroon,
+    fontSize: 30,
+    fontWeight: "900",
+  },
+  profileInfo: {
+    flex: 1,
+  },
+  profileLabel: {
+    color: C.burgundy,
+    fontSize: 12,
+    fontWeight: "900",
+    letterSpacing: 1.1,
+    marginBottom: 7,
+  },
+  profileName: {
+    color: C.text,
+    fontSize: 19,
+    fontWeight: "800",
+  },
+  profileDetail: {
+    color: C.muted,
+    fontSize: 15,
+    marginTop: 5,
+  },
+
+  // SECTION
+  sectionHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 11,
+    marginBottom: 15,
+  },
+  sectionMark: {
+    width: 5,
+    height: 26,
+    borderRadius: 5,
+    backgroundColor: C.maroon,
+  },
+  sectionTitle: {
+    color: C.dark,
+    fontSize: 22,
+    fontWeight: "900",
+  },
+  summaryContainer: {
+    flexDirection: "row",
+    gap: 14,
+    marginBottom: 16,
+  },
+  summaryCard: {
+    flex: 1,
+    backgroundColor: C.white,
+    borderRadius: 16,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  summaryNumber: {
+    color: C.dark,
+    fontSize: 34,
+    fontWeight: "900",
+  },
+  summaryLabel: {
+    color: C.muted,
+    fontSize: 15,
+    fontWeight: "700",
+    marginTop: 4,
+  },
+  summaryDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    marginTop: 14,
+  },
+  percentageCard: {
+    backgroundColor: C.white,
+    borderRadius: 17,
+    padding: 22,
+    marginBottom: 24,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  percentageHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 16,
+  },
+  percentageTitle: {
+    color: C.text,
+    fontSize: 18,
+    fontWeight: "800",
+  },
+  percentageSubtitle: {
+    color: C.muted,
+    fontSize: 14,
+    marginTop: 4,
+  },
+  percentageNumber: {
+    color: C.maroon,
+    fontSize: 34,
+    fontWeight: "900",
+  },
+  progressBackground: {
+    height: 12,
+    backgroundColor: C.soft,
+    borderRadius: 10,
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: "100%",
+    backgroundColor: C.maroon,
+    borderRadius: 10,
+  },
+
+  // CARD
+  card: {
+    backgroundColor: C.white,
+    borderRadius: 19,
+    padding: 24,
+    marginBottom: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  cardDescription: {
+    color: C.muted,
+    fontSize: 15,
+    lineHeight: 23,
+    marginTop: -4,
+    marginBottom: 18,
+  },
+  todayInfo: {
+    backgroundColor: C.softCream,
+    borderRadius: 12,
+    padding: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 22,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  todayInfoLabel: {
+    color: C.muted,
+    fontSize: 12,
+    fontWeight: "800",
+    letterSpacing: 1,
+  },
+  todayInfoValue: {
+    color: C.maroon,
+    fontSize: 17,
+    fontWeight: "800",
+  },
+  label: {
+    color: C.text,
+    fontSize: 16,
+    fontWeight: "700",
+    marginBottom: 12,
+  },
+
+  // DAY SELECTOR
+  dayContainer: {
+    flexDirection: "row",
+    gap: 8,
+    marginBottom: 24,
+  },
+  dayButton: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 15,
+    backgroundColor: C.softCream,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  selectedDayButton: {
+    backgroundColor: C.maroon,
+    borderColor: C.maroon,
+  },
+  dayText: {
+    color: C.text,
+    fontWeight: "700",
+    fontSize: 15,
+  },
+  selectedDayText: {
+    color: C.white,
+  },
+  dayIndicator: {
+    width: 6,
+    height: 6,
+    borderRadius: 4,
+    backgroundColor: C.burgundy,
+    marginTop: 6,
+  },
+  activeDayIndicator: {
+    backgroundColor: C.white,
+  },
+  scheduleTitleRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  courseCount: {
+    color: C.burgundy,
+    fontSize: 14,
+    fontWeight: "700",
+    marginBottom: 12,
+  },
+
+  // COURSE
+  courseCard: {
+    backgroundColor: C.softCream,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 15,
+    padding: 20,
+    marginBottom: 12,
+  },
+  selectedCourseCard: {
+    backgroundColor: "#F5EAEC",
+    borderColor: C.maroon,
+    borderWidth: 1.5,
+  },
+  courseTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: 10,
+  },
+  courseNameContainer: {
+    flex: 1,
+  },
+  courseName: {
+    color: C.text,
+    fontSize: 18,
+    fontWeight: "800",
+  },
+  selectedCourseName: {
+    color: C.maroon,
+  },
+  courseTime: {
+    color: C.muted,
+    fontSize: 15,
+    marginTop: 7,
+  },
+  courseInfoRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: C.border,
+  },
+  courseInfo: {
+    color: C.muted,
+    fontSize: 14,
+  },
+  statusBadge: {
+    borderRadius: 20,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    backgroundColor: C.burgundy,
+  },
+  statusBadgeText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: C.white,
+  },
+  presentBadge: {
+    backgroundColor: C.green,
+  },
+  permitBadge: {
+    backgroundColor: C.yellow,
+  },
+  alphaBadge: {
+    backgroundColor: C.red,
+  },
+  pendingBadge: {
+    backgroundColor: C.yellow,
+  },
+  rejectedBadge: {
+    backgroundColor: C.red,
+  },
+  notTodayBadge: {
+    backgroundColor: "#8A7B78",
+  },
+  selectedIndicator: {
+    marginTop: 12,
+    color: C.maroon,
+    fontSize: 12,
+    fontWeight: "900",
+    letterSpacing: 1,
+  },
+  emptySchedule: {
+    backgroundColor: C.softCream,
+    borderRadius: 14,
+    padding: 30,
+    alignItems: "center",
+  },
+  emptyScheduleIcon: {
+    fontSize: 36,
+    color: C.burgundy,
+    marginBottom: 10,
+  },
+  emptyScheduleTitle: {
+    color: C.text,
+    fontSize: 18,
+    fontWeight: "800",
+  },
+  emptyScheduleText: {
+    color: C.muted,
+    textAlign: "center",
+    fontSize: 15,
+    lineHeight: 22,
+    marginTop: 7,
+  },
+
+  // ACTIONS
+  actionBox: {
+    marginTop: 12,
+    padding: 22,
+    backgroundColor: C.softCream,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  actionEyebrow: {
+    color: C.burgundy,
+    fontSize: 12,
+    fontWeight: "800",
+    letterSpacing: 1,
+  },
+  actionTitle: {
+    color: C.text,
+    fontSize: 22,
+    fontWeight: "800",
+    marginTop: 7,
+  },
+  actionSubtitle: {
+    color: C.muted,
+    fontSize: 14,
+    lineHeight: 22,
+    marginTop: 6,
+    marginBottom: 16,
+  },
+  primaryButton: {
+    backgroundColor: C.maroon,
+    paddingVertical: 18,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  buttonText: {
+    color: C.white,
+    fontWeight: "800",
+    fontSize: 15,
+    letterSpacing: 0.5,
+  },
+  disabledButton: {
+    opacity: 0.55,
+  },
+  leaveButton: {
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.maroon,
+    paddingVertical: 17,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    alignItems: "center",
+    marginTop: 12,
+  },
+  leaveButtonText: {
+    color: C.maroon,
+    fontWeight: "800",
+    fontSize: 14,
+  },
+  infoBox: {
+    backgroundColor: C.yellowBg,
+    borderRadius: 11,
+    padding: 16,
+  },
+  infoText: {
+    color: "#805D26",
+    fontSize: 14,
+    lineHeight: 22,
+  },
+  alreadyStatusBox: {
+    backgroundColor: C.greenBg,
+    padding: 16,
+    borderRadius: 11,
+  },
+  alreadyStatusText: {
+    color: C.green,
+    fontWeight: "800",
+    fontSize: 16,
+  },
+  alreadyStatusDescription: {
+    color: C.muted,
+    fontSize: 14,
+    marginTop: 6,
+    lineHeight: 21,
+  },
+
+  // LEAVE FORM
+  leaveForm: {
+    marginTop: 20,
+    paddingTop: 18,
+    borderTopWidth: 1,
+    borderTopColor: C.border,
+  },
+  formTitle: {
+    color: C.maroon,
+    fontSize: 18,
+    fontWeight: "800",
+    marginBottom: 16,
+  },
+  leaveTypeContainer: {
+    flexDirection: "row",
+    gap: 12,
+    marginBottom: 18,
+  },
+  leaveTypeButton: {
+    flex: 1,
+    paddingVertical: 16,
+    paddingHorizontal: 14,
+    borderRadius: 11,
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: "center",
+  },
+  selectedLeaveType: {
+    backgroundColor: C.maroon,
+    borderColor: C.maroon,
+  },
+  leaveTypeText: {
+    color: C.text,
+    fontWeight: "700",
+    fontSize: 15,
+  },
+  selectedLeaveTypeText: {
+    color: C.white,
+  },
+  reasonInput: {
+    minHeight: 120,
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 11,
+    padding: 16,
+    color: C.text,
+    fontSize: 15,
+    marginBottom: 12,
+  },
+  formNote: {
+    color: C.muted,
+    fontSize: 14,
+    lineHeight: 21,
+    marginBottom: 16,
+  },
+
+  // HISTORY
+  emptyText: {
+    color: C.muted,
+    paddingVertical: 14,
+    fontSize: 15,
+  },
+  historyRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  historyInfo: {
+    flex: 1,
+    paddingRight: 12,
+  },
+  historySubject: {
+    color: C.text,
+    fontWeight: "700",
+    fontSize: 16,
+  },
+  historyDate: {
+    color: C.muted,
+    fontSize: 14,
+    marginTop: 5,
+    lineHeight: 21,
+  },
+  historyStatus: {
+    fontWeight: "800",
+    fontSize: 15,
+  },
+  statusPresent: {
+    color: C.green,
+  },
+  statusPermit: {
+    color: C.yellow,
+  },
+  statusAbsent: {
+    color: C.red,
+  },
+  outlineButton: {
+    borderWidth: 1,
+    borderColor: C.maroon,
+    paddingVertical: 16,
+    paddingHorizontal: 16,
+    borderRadius: 11,
+    alignItems: "center",
+    marginTop: 18,
+  },
+  outlineButtonText: {
+    color: C.maroon,
+    fontWeight: "800",
+    fontSize: 14,
+  },
+
+  // FOOTER
+  footer: {
+    marginTop: 8,
+    marginBottom: 5,
+  },
+  footerInner: {
+    backgroundColor: C.dark,
+    borderRadius: 19,
+    paddingHorizontal: 24,
+    paddingVertical: 24,
+  },
+  footerTop: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 12,
+  },
+  footerBrandRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  footerLogo: {
+    width: 46,
+    height: 46,
+    borderRadius: 13,
+    backgroundColor: "rgba(255,255,255,0.16)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  footerLogoText: {
+    color: C.white,
+    fontSize: 24,
+    fontWeight: "900",
+  },
+  footerBrand: {
+    color: C.white,
+    fontSize: 19,
+    fontWeight: "900",
+  },
+  footerDescription: {
+    color: "rgba(255,255,255,0.78)",
+    fontSize: 13,
+    marginTop: 3,
+  },
+  footerUniversity: {
+    color: "rgba(255,255,255,0.9)",
+    fontSize: 13,
+    fontWeight: "800",
+    textAlign: "right",
+    flexShrink: 1,
+  },
+  footerDivider: {
+    height: 1,
+    backgroundColor: "rgba(255,255,255,0.22)",
+    marginVertical: 18,
+  },
+  copyright: {
+    color: "rgba(255,255,255,0.75)",
+    fontSize: 13,
+    textAlign: "center",
+  },
+
+  // LOGOUT MODAL
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(35,15,20,0.62)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  logoutModal: {
+    width: "100%",
+    maxWidth: 440,
+    backgroundColor: C.white,
+    borderRadius: 24,
+    padding: 28,
+    alignItems: "center",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.18,
+    shadowRadius: 20,
+    elevation: 12,
+  },
+  logoutIconContainer: {
+    width: 66,
+    height: 66,
+    borderRadius: 20,
+    backgroundColor: C.soft,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 18,
+  },
+  logoutModalIcon: {
+    color: C.maroon,
+    fontSize: 32,
+    fontWeight: "900",
+  },
+  logoutModalTitle: {
+    color: C.dark,
+    fontSize: 23,
+    fontWeight: "900",
+    textAlign: "center",
+    marginBottom: 10,
+  },
+  logoutModalDescription: {
+    color: C.muted,
+    fontSize: 15,
+    lineHeight: 23,
+    textAlign: "center",
+    marginBottom: 24,
+  },
+  logoutErrorBox: {
+    width: "100%",
+    backgroundColor: C.redBg,
+    borderRadius: 11,
+    padding: 13,
+    marginBottom: 16,
+  },
+  logoutErrorText: {
+    color: C.red,
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: "center",
+  },
+  logoutModalActions: {
+    width: "100%",
+    flexDirection: "row",
+    gap: 12,
+  },
+  cancelLogoutButton: {
+    flex: 1,
+    minHeight: 52,
+    paddingVertical: 14,
+    borderRadius: 13,
+    backgroundColor: C.cream,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cancelLogoutText: {
+    color: C.text,
+    fontSize: 15,
+    fontWeight: "800",
+  },
+  confirmLogoutButton: {
+    flex: 1,
+    minHeight: 52,
+    paddingVertical: 14,
+    borderRadius: 13,
+    backgroundColor: C.maroon,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  confirmLogoutText: {
+    color: C.white,
+    fontSize: 15,
+    fontWeight: "800",
+  },
+  modalButtonPressed: {
+    opacity: 0.78,
+  },
+
+  // NOTIFICATION DRAWER
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  notificationButton: {
+    width: 46,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: "rgba(255,255,255,0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.25)",
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+  notificationBell: {
+    color: C.white,
+    fontSize: 27,
+    fontWeight: "700",
+  },
+  notificationBadge: {
+    position: "absolute",
+    top: -5,
+    right: -5,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: C.red,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: C.white,
+  },
+  notificationBadgeText: {
+    color: C.white,
+    fontSize: 10,
+    fontWeight: "900",
+  },
+  notificationOverlay: {
+    flex: 1,
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    backgroundColor: "rgba(20,10,14,0.42)",
+  },
+  notificationBackdrop: {
+    ...StyleSheet.absoluteFill,
+  },
+  notificationDrawer: {
+    width: "88%",
+    maxWidth: 390,
+    height: "100%",
+    backgroundColor: C.cream,
+    paddingTop: 58,
+    paddingHorizontal: 20,
+    paddingBottom: 24,
+    borderTopLeftRadius: 22,
+    borderBottomLeftRadius: 22,
+    elevation: 18,
+  },
+  notificationHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingBottom: 18,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  notificationTitle: {
+    color: C.text,
+    fontSize: 21,
+    fontWeight: "900",
+  },
+  notificationSubtitle: {
+    color: C.muted,
+    fontSize: 12,
+    marginTop: 4,
+  },
+  notificationClose: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: C.soft,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  notificationCloseText: {
+    color: C.maroon,
+    fontSize: 25,
+    lineHeight: 28,
+  },
+  markAllButton: {
+    alignSelf: "flex-end",
+    paddingVertical: 12,
+    paddingHorizontal: 4,
+  },
+  markAllText: {
+    color: C.maroon,
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  notificationItem: {
+    flexDirection: "row",
+    gap: 12,
+    paddingVertical: 16,
+    paddingHorizontal: 12,
+    marginBottom: 10,
+    borderRadius: 14,
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  notificationDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    marginTop: 5,
+  },
+  notificationItemBody: {
+    flex: 1,
+  },
+  notificationItemTitle: {
+    color: C.text,
+    fontSize: 14,
+    fontWeight: "900",
+  },
+  notificationMessage: {
+    color: C.muted,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 5,
+  },
+  notificationTime: {
+    color: C.maroon,
+    fontSize: 10,
+    fontWeight: "700",
+    marginTop: 8,
+  },
+  notificationFootnote: {
+    color: C.muted,
+    fontSize: 10,
+    textAlign: "center",
+    marginTop: 12,
+  },
+});

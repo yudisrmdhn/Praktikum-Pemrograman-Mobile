@@ -1,32 +1,27 @@
 import { Stack } from "expo-router";
+import { AuthProvider } from "../contexts/AuthContext";
 
 export default function RootLayout() {
   return (
-    <Stack initialRouteName="index">
-      <Stack.Screen
-        name="index"
-        options={{ headerShown: false }}
-      />
+    <AuthProvider>
+      <Stack screenOptions={{ headerShown: false }}>
+        {/* Halaman Utama */}
+        <Stack.Screen name="index" />
 
-      <Stack.Screen
-        name="login"
-        options={{ headerShown: false }}
-      />
+        {/* Autentikasi */}
+        <Stack.Screen name="login" />
+        <Stack.Screen name="register" />
 
-      <Stack.Screen
-        name="dashboard"
-        options={{ headerShown: false }}
-      />
+        {/* Halaman Mahasiswa */}
+        <Stack.Screen name="dashboard" />
+        <Stack.Screen name="profil" />
+        <Stack.Screen name="riwayat" />
 
-      <Stack.Screen
-        name="profil"
-        options={{ headerShown: false }}
-      />
-
-      <Stack.Screen
-        name="riwayat"
-        options={{ headerShown: false }}
-      />
-    </Stack>
+        {/* Halaman Admin */}
+        <Stack.Screen name="admin" />
+        <Stack.Screen name="admin-mahasiswa" />
+        <Stack.Screen name="admin-izin" />
+      </Stack>
+    </AuthProvider>
   );
 }
