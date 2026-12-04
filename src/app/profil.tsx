@@ -251,6 +251,15 @@ export default function Profil() {
     </Modal>
   );
 
+  if (!auth || auth.loading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color={COLORS.maroon} />
+        <Text style={styles.loadingText}>Memuat profil...</Text>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
       <ScrollView
@@ -520,6 +529,18 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: COLORS.cream,
+  },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: COLORS.cream,
+    padding: 20,
+  },
+  loadingText: {
+    marginTop: 12,
+    color: COLORS.muted,
+    fontSize: 15,
   },
   scroll: {
     flex: 1,
