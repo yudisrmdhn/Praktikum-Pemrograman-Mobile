@@ -1357,6 +1357,20 @@ export default function Dashboard() {
             </Text>
           </View>
 
+          <Text style={styles.cardDescription}>
+            Buat pengajuan sakit atau izin dengan melampirkan surat keterangan
+            dalam format PDF, JPG, atau PNG.
+          </Text>
+
+          <Pressable
+            style={styles.primaryButton}
+            onPress={() => router.push("/surat")}
+          >
+            <Text style={styles.buttonText}>
+              + UNGGAH SURAT IZIN / SAKIT
+            </Text>
+          </Pressable>
+
           {leaveRequests.length === 0 ? (
             <Text style={styles.emptyText}>
               Belum ada pengajuan izin.
