@@ -42,3 +42,6 @@ example
 # generated native folders
 /ios
 /android
+
+# Firebase service account credentials
+attend-umm-firebase-adminsdk-fbsvc-c7fffa6dc6.json

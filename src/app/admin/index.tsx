@@ -15,19 +15,20 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
   useWindowDimensions,
 } from "react-native";
 
 import { useRouter } from "expo-router";
 import { AuthContext } from "../../contexts/AuthContext";
-import { supabase } from "../../services/supabase";
-import { getAttendance } from "../../services/attendance";
 import { getStudents, type Student } from "../../services/api";
+import { getAttendance } from "../../services/attendance";
 import {
   requestNotificationPermission,
   sendLocalNotification,
 } from "../../services/notification";
+import { supabase } from "../../services/supabase";
 
 const C = {
   maroon: "#641E32",
@@ -106,7 +107,10 @@ export default function AdminIndex() {
   const [menuVisible, setMenuVisible] = useState(false);
   const [loading, setLoading] = useState(true);
   const [processingId, setProcessingId] = useState<string | null>(null);
-  const [pendingLeaveAction, setPendingLeaveAction] = useState<{ request: LeaveRequest; status: "Disetujui" | "Ditolak" } | null>(null);
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<{
+    request: LeaveRequest;
+    status: "Disetujui" | "Ditolak";
+  } | null>(null);
   const [leaveActionError, setLeaveActionError] = useState("");
 
   const [students, setStudents] = useState<Profile[]>([]);
@@ -118,10 +122,19 @@ export default function AdminIndex() {
   const [apiLoaded, setApiLoaded] = useState(false);
   const [showApiStudents, setShowApiStudents] = useState(false);
   const [showNotificationPanel, setShowNotificationPanel] = useState(false);
+  const [pushTargetId, setPushTargetId] = useState("");
+  const [pushTitle, setPushTitle] = useState("Pemberitahuan AttendUMM");
+  const [pushBody, setPushBody] = useState("");
+  const [pushSending, setPushSending] = useState(false);
+  const [pushResult, setPushResult] = useState("");
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [notificationFilter, setNotificationFilter] = useState<"all" | "unread">("all");
+  const [notificationFilter, setNotificationFilter] = useState<
+    "all" | "unread"
+  >("all");
   const [showAllNotifications, setShowAllNotifications] = useState(false);
-  const [markingNotificationId, setMarkingNotificationId] = useState<string | null>(null);
+  const [markingNotificationId, setMarkingNotificationId] = useState<
+    string | null
+  >(null);
   const initialNotificationToastShown = useRef(false);
   const [toastTitle, setToastTitle] = useState("Pemberitahuan baru");
   const [toastMessage, setToastMessage] = useState("");
@@ -138,21 +151,20 @@ export default function AdminIndex() {
     try {
       setLoading(true);
 
-      const [profileResult, attendanceResult, leaveResult] =
-        await Promise.all([
-          supabase
-            .from("profiles")
-            .select("id, nama, nim, prodi, role")
-            .eq("role", "mahasiswa")
-            .order("nama", { ascending: true }),
+      const [profileResult, attendanceResult, leaveResult] = await Promise.all([
+        supabase
+          .from("profiles")
+          .select("id, nama, nim, prodi, role")
+          .eq("role", "mahasiswa")
+          .order("nama", { ascending: true }),
 
-          getAttendance(),
+        getAttendance(),
 
-          supabase
-            .from("leave_requests")
-            .select("*")
-            .order("created_at", { ascending: false }),
-        ]);
+        supabase
+          .from("leave_requests")
+          .select("*")
+          .order("created_at", { ascending: false }),
+      ]);
 
       if (profileResult.error) throw profileResult.error;
       if (leaveResult.error) throw leaveResult.error;
@@ -165,7 +177,7 @@ export default function AdminIndex() {
 
       Alert.alert(
         "Gagal Memuat Data",
-        error instanceof Error ? error.message : "Terjadi kesalahan."
+        error instanceof Error ? error.message : "Terjadi kesalahan.",
       );
     } finally {
       setLoading(false);
@@ -211,37 +223,65 @@ export default function AdminIndex() {
           .maybeSingle();
         if (checkError) throw checkError;
         if (!checkData?.is_read) {
-          throw new Error("Status baca tidak berubah. Periksa policy UPDATE notifications untuk akun ini.");
+          throw new Error(
+            "Status baca tidak berubah. Periksa policy UPDATE notifications untuk akun ini.",
+          );
         }
       }
-      setNotifications((current) => current.map((item) =>
-        item.id === notificationId ? { ...item, read: true } : item
-      ));
+      setNotifications((current) =>
+        current.map((item) =>
+          item.id === notificationId ? { ...item, read: true } : item,
+        ),
+      );
     } catch (error) {
       console.error("Gagal menandai notifikasi admin:", error);
-      Alert.alert("Gagal", error instanceof Error ? error.message : "Notifikasi belum berhasil ditandai dibaca.");
+      Alert.alert(
+        "Gagal",
+        error instanceof Error
+          ? error.message
+          : "Notifikasi belum berhasil ditandai dibaca.",
+      );
     } finally {
       setMarkingNotificationId(null);
     }
   };
 
-  const showNotificationToast = useCallback((title: string, message: string) => {
-    setToastTitle(title);
-    setToastMessage(message);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTranslateY.setValue(-120);
-    toastOpacity.setValue(0);
-    Animated.parallel([
-      Animated.timing(toastTranslateY, { toValue: 0, duration: 300, useNativeDriver: true }),
-      Animated.timing(toastOpacity, { toValue: 1, duration: 220, useNativeDriver: true }),
-    ]).start();
-    toastTimer.current = setTimeout(() => {
+  const showNotificationToast = useCallback(
+    (title: string, message: string) => {
+      setToastTitle(title);
+      setToastMessage(message);
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+      toastTranslateY.setValue(-120);
+      toastOpacity.setValue(0);
       Animated.parallel([
-        Animated.timing(toastTranslateY, { toValue: -190, duration: 220, useNativeDriver: true }),
-        Animated.timing(toastOpacity, { toValue: 0, duration: 220, useNativeDriver: true }),
+        Animated.timing(toastTranslateY, {
+          toValue: 0,
+          duration: 300,
+          useNativeDriver: true,
+        }),
+        Animated.timing(toastOpacity, {
+          toValue: 1,
+          duration: 220,
+          useNativeDriver: true,
+        }),
       ]).start();
-    }, 4500);
-  }, [toastOpacity, toastTranslateY]);
+      toastTimer.current = setTimeout(() => {
+        Animated.parallel([
+          Animated.timing(toastTranslateY, {
+            toValue: -190,
+            duration: 220,
+            useNativeDriver: true,
+          }),
+          Animated.timing(toastOpacity, {
+            toValue: 0,
+            duration: 220,
+            useNativeDriver: true,
+          }),
+        ]).start();
+      }, 4500);
+    },
+    [toastOpacity, toastTranslateY],
+  );
 
   useEffect(() => {
     return () => {
@@ -253,7 +293,6 @@ export default function AdminIndex() {
   useEffect(() => {
     initialNotificationToastShown.current = false;
   }, [notificationLoginUserId]);
-
 
   // Ambil notifikasi khusus admin saat dashboard dibuka setelah login.
   useEffect(() => {
@@ -287,7 +326,10 @@ export default function AdminIndex() {
       // Toast awal hanya sekali saat dashboard dimuat setelah login.
       if (unread.length > 0 && !initialNotificationToastShown.current) {
         initialNotificationToastShown.current = true;
-        showNotificationToast(`${unread.length} pemberitahuan belum dibaca`, `${unread[0].title}: ${unread[0].message}`);
+        showNotificationToast(
+          `${unread.length} pemberitahuan belum dibaca`,
+          `${unread[0].title}: ${unread[0].message}`,
+        );
       }
     };
 
@@ -296,46 +338,59 @@ export default function AdminIndex() {
 
     const channel = supabase
       .channel(`admin-notifications-${adminId}`)
-      .on("postgres_changes", {
-        event: "INSERT",
-        schema: "public",
-        table: "notifications",
-        filter: `user_id=eq.${adminId}`,
-      }, (payload) => {
-        const item = payload.new as any;
-        const notification: AppNotification = {
-          id: item.id,
-          title: item.title,
-          message: item.message,
-          createdAt: item.created_at,
-          color: C.yellow,
-          read: item.is_read,
-        };
-        setNotifications((current) => current.some((n) => n.id === item.id) ? current : [notification, ...current]);
-        initialNotificationToastShown.current = true;
-        showNotificationToast(notification.title, notification.message);
-        void sendLocalNotification(notification.title, notification.message).catch((error: unknown) => {
-          console.error("Gagal menampilkan notifikasi admin:", error);
-        });
-        if (item.reference_id) {
-          void supabase
-            .from("leave_requests")
-            .select("*")
-            .eq("id", item.reference_id)
-            .maybeSingle()
-            .then(({ data, error }) => {
-              if (error) {
-                console.error("Gagal memuat pengajuan baru:", error);
-                return;
-              }
-              if (data) {
-                setLeaveRequests((current) => current.some((request) => request.id === data.id)
-                  ? current
-                  : [data as LeaveRequest, ...current]);
-              }
-            });
-        }
-      })
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${adminId}`,
+        },
+        (payload) => {
+          const item = payload.new as any;
+          const notification: AppNotification = {
+            id: item.id,
+            title: item.title,
+            message: item.message,
+            createdAt: item.created_at,
+            color: C.yellow,
+            read: item.is_read,
+          };
+          setNotifications((current) =>
+            current.some((n) => n.id === item.id)
+              ? current
+              : [notification, ...current],
+          );
+          initialNotificationToastShown.current = true;
+          showNotificationToast(notification.title, notification.message);
+          void sendLocalNotification(
+            notification.title,
+            notification.message,
+          ).catch((error: unknown) => {
+            console.error("Gagal menampilkan notifikasi admin:", error);
+          });
+          if (item.reference_id) {
+            void supabase
+              .from("leave_requests")
+              .select("*")
+              .eq("id", item.reference_id)
+              .maybeSingle()
+              .then(({ data, error }) => {
+                if (error) {
+                  console.error("Gagal memuat pengajuan baru:", error);
+                  return;
+                }
+                if (data) {
+                  setLeaveRequests((current) =>
+                    current.some((request) => request.id === data.id)
+                      ? current
+                      : [data as LeaveRequest, ...current],
+                  );
+                }
+              });
+          }
+        },
+      )
       .subscribe();
 
     return () => {
@@ -408,17 +463,77 @@ export default function AdminIndex() {
         "Gagal Mengambil API",
         error instanceof Error
           ? error.message
-          : "Tidak dapat mengambil data API."
+          : "Tidak dapat mengambil data API.",
       );
     } finally {
       setApiLoading(false);
     }
   };
 
+  const handleSendRemotePush = async () => {
+    if (!pushTargetId || !pushTitle.trim() || !pushBody.trim() || pushSending) {
+      Alert.alert(
+        "Data belum lengkap",
+        "Pilih mahasiswa dan isi judul serta isi notifikasi.",
+      );
+      return;
+    }
+    try {
+      setPushSending(true);
+      setPushResult("");
+      const { data, error } = await supabase.functions.invoke(
+        "send-push-notification",
+        {
+          body: {
+            user_id: pushTargetId,
+            title: pushTitle.trim(),
+            body: pushBody.trim(),
+            data: { source: "admin_announcement" },
+          },
+        },
+      );
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      setPushResult(
+        "Permintaan pengiriman berhasil diteruskan. Periksa respons Expo dan perangkat penerima.",
+      );
+      setPushBody("");
+      Alert.alert(
+        "Permintaan dikirim",
+        "Edge Function menerima permintaan. Ini belum menjamin perangkat menerima notifikasi; periksa hasil tiket Expo.",
+      );
+    } catch (error) {
+      console.error("Gagal mengirim Remote Push:", error);
+      Alert.alert(
+        "Gagal mengirim",
+        error instanceof Error ? error.message : "Terjadi kesalahan.",
+      );
+    } finally {
+      setPushSending(false);
+    }
+  };
+
+  // Tutup modal menu sampai selesai sebelum membuka modal logout.
+  // Ini mencegah dua native Modal bertumpuk pada Android/iOS.
   const handleLogout = () => {
-    closeMenu();
+    if (logoutLoading) return;
+
     setLogoutError("");
-    setLogoutModalVisible(true);
+
+    Animated.timing(menuTranslateX, {
+      toValue: sidebarWidth,
+      duration: 250,
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (!finished) return;
+
+      setMenuVisible(false);
+
+      // Beri waktu native Modal menu untuk benar-benar ditutup.
+      setTimeout(() => {
+        setLogoutModalVisible(true);
+      }, 150);
+    });
   };
 
   const confirmLogout = async () => {
@@ -428,18 +543,25 @@ export default function AdminIndex() {
       setLogoutLoading(true);
       setLogoutError("");
 
-      const { error } = await supabase.auth.signOut();
-      if (error) throw error;
+      console.log("[LOGOUT ADMIN] Memulai proses logout");
+
+      if (!auth?.signOut) {
+        throw new Error("Fungsi logout AuthContext tidak tersedia.");
+      }
+
+      await auth.signOut();
+
+      console.log("[LOGOUT ADMIN] AuthContext signOut selesai");
 
       setLogoutModalVisible(false);
       router.replace("/login" as any);
     } catch (error) {
-      console.error("Logout admin gagal:", error);
+      console.error("[LOGOUT ADMIN] Logout gagal:", error);
 
       setLogoutError(
         error instanceof Error
           ? error.message
-          : "Terjadi kesalahan saat keluar dari akun."
+          : "Terjadi kesalahan saat keluar dari akun.",
       );
     } finally {
       setLogoutLoading(false);
@@ -449,7 +571,7 @@ export default function AdminIndex() {
   // Tampilkan modal konfirmasi agar tombol bekerja di React Native Web dan mobile.
   const updateLeaveStatus = (
     request: LeaveRequest,
-    status: "Disetujui" | "Ditolak"
+    status: "Disetujui" | "Ditolak",
   ) => {
     setLeaveActionError("");
     setPendingLeaveAction({ request, status });
@@ -473,47 +595,50 @@ export default function AdminIndex() {
 
       if (error) throw error;
       if (!data || data.length === 0) {
-        throw new Error("Status tidak berubah. Pengajuan mungkin sudah diproses atau akses database ditolak.");
+        throw new Error(
+          "Status tidak berubah. Pengajuan mungkin sudah diproses atau akses database ditolak.",
+        );
       }
 
       setLeaveRequests((current) =>
         current.map((item) =>
-          item.id === request.id ? { ...item, status } : item
-        )
+          item.id === request.id ? { ...item, status } : item,
+        ),
       );
       setPendingLeaveAction(null);
       await loadData();
     } catch (error) {
       console.error("Gagal memperbarui status pengajuan:", error);
       setLeaveActionError(
-        error instanceof Error ? error.message : "Terjadi kesalahan saat memperbarui status."
+        error instanceof Error
+          ? error.message
+          : "Terjadi kesalahan saat memperbarui status.",
       );
     } finally {
       setProcessingId(null);
     }
   };
 
-  const filteredNotifications = notificationFilter === "unread"
-    ? notifications.filter((item) => !item.read)
-    : notifications;
+  const filteredNotifications =
+    notificationFilter === "unread"
+      ? notifications.filter((item) => !item.read)
+      : notifications;
   const visibleNotifications = showAllNotifications
     ? filteredNotifications
     : filteredNotifications.slice(0, 10);
 
   const totalHadir = attendance.filter(
-    (item) => item.status === "Hadir"
+    (item) => item.status === "Hadir",
   ).length;
 
-  const totalIzin = attendance.filter(
-    (item) => item.status === "Izin"
-  ).length;
+  const totalIzin = attendance.filter((item) => item.status === "Izin").length;
 
   const totalAlpha = attendance.filter(
-    (item) => item.status === "Alpha"
+    (item) => item.status === "Alpha",
   ).length;
 
   const pendingRequests = leaveRequests.filter(
-    (item) => item.status === "Menunggu"
+    (item) => item.status === "Menunggu",
   ).length;
 
   const totalAttendance = attendance.length;
@@ -527,9 +652,7 @@ export default function AdminIndex() {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color={C.maroon} />
-        <Text style={styles.loadingText}>
-          Memuat dashboard AttendUMM...
-        </Text>
+        <Text style={styles.loadingText}>Memuat dashboard AttendUMM...</Text>
       </View>
     );
   }
@@ -576,7 +699,9 @@ export default function AdminIndex() {
                 {notifications.some((item) => !item.read) && (
                   <View style={styles.notificationBadge}>
                     <Text style={styles.notificationBadgeText}>
-                      {notifications.filter((item) => !item.read).length > 9 ? "9+" : notifications.filter((item) => !item.read).length}
+                      {notifications.filter((item) => !item.read).length > 9
+                        ? "9+"
+                        : notifications.filter((item) => !item.read).length}
                     </Text>
                   </View>
                 )}
@@ -600,9 +725,7 @@ export default function AdminIndex() {
 
             <Text style={styles.heroTitle}>Dashboard Admin</Text>
 
-            <Text style={styles.heroName}>
-              Selamat datang, {adminName}
-            </Text>
+            <Text style={styles.heroName}>Selamat datang, {adminName}</Text>
 
             <Text style={styles.heroDescription}>
               Kelola data dan aktivitas presensi mahasiswa AttendUMM.
@@ -633,9 +756,7 @@ export default function AdminIndex() {
             <View style={styles.notificationDrawer}>
               <View style={styles.notificationHeader}>
                 <View>
-                  <Text style={styles.notificationTitle}>
-                    Pemberitahuan
-                  </Text>
+                  <Text style={styles.notificationTitle}>Pemberitahuan</Text>
                   <Text style={styles.notificationSubtitle}>
                     Aktivitas sistem presensi
                   </Text>
@@ -652,25 +773,62 @@ export default function AdminIndex() {
               <View style={styles.notificationToolbar}>
                 <View style={styles.notificationTabs}>
                   <Pressable
-                    style={[styles.notificationTab, notificationFilter === "all" && styles.notificationTabActive]}
-                    onPress={() => { setNotificationFilter("all"); setShowAllNotifications(false); }}
+                    style={[
+                      styles.notificationTab,
+                      notificationFilter === "all" &&
+                        styles.notificationTabActive,
+                    ]}
+                    onPress={() => {
+                      setNotificationFilter("all");
+                      setShowAllNotifications(false);
+                    }}
                   >
-                    <Text style={[styles.notificationTabText, notificationFilter === "all" && styles.notificationTabTextActive]}>Semua ({notifications.length})</Text>
+                    <Text
+                      style={[
+                        styles.notificationTabText,
+                        notificationFilter === "all" &&
+                          styles.notificationTabTextActive,
+                      ]}
+                    >
+                      Semua ({notifications.length})
+                    </Text>
                   </Pressable>
                   <Pressable
-                    style={[styles.notificationTab, notificationFilter === "unread" && styles.notificationTabActive]}
-                    onPress={() => { setNotificationFilter("unread"); setShowAllNotifications(false); }}
+                    style={[
+                      styles.notificationTab,
+                      notificationFilter === "unread" &&
+                        styles.notificationTabActive,
+                    ]}
+                    onPress={() => {
+                      setNotificationFilter("unread");
+                      setShowAllNotifications(false);
+                    }}
                   >
-                    <Text style={[styles.notificationTabText, notificationFilter === "unread" && styles.notificationTabTextActive]}>Belum dibaca ({notifications.filter((item) => !item.read).length})</Text>
+                    <Text
+                      style={[
+                        styles.notificationTabText,
+                        notificationFilter === "unread" &&
+                          styles.notificationTabTextActive,
+                      ]}
+                    >
+                      Belum dibaca (
+                      {notifications.filter((item) => !item.read).length})
+                    </Text>
                   </Pressable>
                 </View>
                 <Pressable
-                  style={[styles.markAllButton, notifications.every((item) => item.read) && styles.markAllButtonDisabled]}
+                  style={[
+                    styles.markAllButton,
+                    notifications.every((item) => item.read) &&
+                      styles.markAllButtonDisabled,
+                  ]}
                   disabled={notifications.every((item) => item.read)}
                   onPress={async () => {
                     const currentUserId = auth?.session?.user?.id;
                     if (!currentUserId) return;
-                    const unreadIds = notifications.filter((item) => !item.read).map((item) => item.id);
+                    const unreadIds = notifications
+                      .filter((item) => !item.read)
+                      .map((item) => item.id);
                     if (unreadIds.length === 0) return;
                     const { data, error } = await supabase
                       .from("notifications")
@@ -680,47 +838,101 @@ export default function AdminIndex() {
                       .eq("is_read", false)
                       .select("id");
                     if (error) {
-                      console.error("Gagal menandai semua notifikasi admin:", error);
-                      Alert.alert("Gagal", error.message || "Notifikasi belum berhasil ditandai dibaca.");
+                      console.error(
+                        "Gagal menandai semua notifikasi admin:",
+                        error,
+                      );
+                      Alert.alert(
+                        "Gagal",
+                        error.message ||
+                          "Notifikasi belum berhasil ditandai dibaca.",
+                      );
                       return;
                     }
-                    const updatedIds = new Set((data ?? []).map((item: { id: string }) => item.id));
+                    const updatedIds = new Set(
+                      (data ?? []).map((item: { id: string }) => item.id),
+                    );
                     if (updatedIds.size !== unreadIds.length) {
-                      Alert.alert("Belum semua diperbarui", "Sebagian notifikasi tidak berubah. Periksa policy UPDATE pada tabel notifications di Supabase.");
+                      Alert.alert(
+                        "Belum semua diperbarui",
+                        "Sebagian notifikasi tidak berubah. Periksa policy UPDATE pada tabel notifications di Supabase.",
+                      );
                     }
-                    setNotifications((current) => current.map((item) =>
-                      updatedIds.has(item.id) ? { ...item, read: true } : item
-                    ));
+                    setNotifications((current) =>
+                      current.map((item) =>
+                        updatedIds.has(item.id)
+                          ? { ...item, read: true }
+                          : item,
+                      ),
+                    );
                   }}
                 >
                   <Text style={styles.markAllText}>Tandai semua dibaca</Text>
                 </Pressable>
               </View>
 
-              <ScrollView style={styles.notificationList} showsVerticalScrollIndicator={false}>
+              <ScrollView
+                style={styles.notificationList}
+                showsVerticalScrollIndicator={false}
+              >
                 {visibleNotifications.length === 0 ? (
-                  <Text style={styles.notificationEmpty}>{notificationFilter === "unread" ? "Tidak ada pemberitahuan yang belum dibaca." : "Belum ada pemberitahuan."}</Text>
+                  <Text style={styles.notificationEmpty}>
+                    {notificationFilter === "unread"
+                      ? "Tidak ada pemberitahuan yang belum dibaca."
+                      : "Belum ada pemberitahuan."}
+                  </Text>
                 ) : (
                   visibleNotifications.map((notification) => (
                     <Pressable
                       key={notification.id}
-                      onPress={() => { if (!notification.read) void markNotificationAsRead(notification.id); }}
+                      onPress={() => {
+                        if (!notification.read)
+                          void markNotificationAsRead(notification.id);
+                      }}
                       disabled={markingNotificationId === notification.id}
-                      style={[styles.notificationItem, notification.read && styles.notificationItemRead]}
+                      style={[
+                        styles.notificationItem,
+                        notification.read && styles.notificationItemRead,
+                      ]}
                       accessibilityRole="button"
                       accessibilityLabel={`${notification.title}, ${notification.read ? "sudah dibaca" : "belum dibaca"}. Tekan untuk menandai dibaca.`}
                     >
-                      <View style={[styles.notificationDot, { backgroundColor: notification.read ? C.border : notification.color }]} />
+                      <View
+                        style={[
+                          styles.notificationDot,
+                          {
+                            backgroundColor: notification.read
+                              ? C.border
+                              : notification.color,
+                          },
+                        ]}
+                      />
                       <View style={styles.notificationItemBody}>
                         <View style={styles.notificationItemTitleRow}>
-                          <Text style={styles.notificationItemTitle}>{notification.title}</Text>
-                          <Text style={[styles.notificationReadLabel, notification.read && styles.notificationReadLabelDone]}>
-                            {markingNotificationId === notification.id ? "Menyimpan..." : notification.read ? "Dibaca" : "Baru · Tandai dibaca"}
+                          <Text style={styles.notificationItemTitle}>
+                            {notification.title}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.notificationReadLabel,
+                              notification.read &&
+                                styles.notificationReadLabelDone,
+                            ]}
+                          >
+                            {markingNotificationId === notification.id
+                              ? "Menyimpan..."
+                              : notification.read
+                                ? "Dibaca"
+                                : "Baru · Tandai dibaca"}
                           </Text>
                         </View>
-                        <Text style={styles.notificationMessage}>{notification.message}</Text>
+                        <Text style={styles.notificationMessage}>
+                          {notification.message}
+                        </Text>
                         <Text style={styles.notificationTime}>
-                          {new Date(notification.createdAt).toLocaleString("id-ID")}
+                          {new Date(notification.createdAt).toLocaleString(
+                            "id-ID",
+                          )}
                         </Text>
                       </View>
                     </Pressable>
@@ -729,14 +941,21 @@ export default function AdminIndex() {
                 {filteredNotifications.length > 10 && (
                   <Pressable
                     style={styles.showAllButton}
-                    onPress={() => setShowAllNotifications((current) => !current)}
+                    onPress={() =>
+                      setShowAllNotifications((current) => !current)
+                    }
                   >
                     <Text style={styles.showAllButtonText}>
-                      {showAllNotifications ? "Tampilkan lebih sedikit" : `Lihat semua notifikasi ({filteredNotifications.length})`}
+                      {showAllNotifications
+                        ? "Tampilkan lebih sedikit"
+                        : `Lihat semua notifikasi ({filteredNotifications.length})`}
                     </Text>
                   </Pressable>
                 )}
-                <Text style={styles.notificationFootnote}>Notifikasi tersimpan pada akun admin dan ditampilkan kembali saat login.</Text>
+                <Text style={styles.notificationFootnote}>
+                  Notifikasi tersimpan pada akun admin dan ditampilkan kembali
+                  saat login.
+                </Text>
               </ScrollView>
             </View>
           </View>
@@ -751,10 +970,7 @@ export default function AdminIndex() {
           onRequestClose={closeMenu}
         >
           <View style={styles.sidebarOverlay}>
-            <Pressable
-              style={styles.sidebarBackdrop}
-              onPress={closeMenu}
-            />
+            <Pressable style={styles.sidebarBackdrop} onPress={closeMenu} />
 
             <Animated.View
               style={[
@@ -772,44 +988,26 @@ export default function AdminIndex() {
                   </View>
 
                   <View>
-                    <Text style={styles.sidebarBrandName}>
-                      AttendUMM
-                    </Text>
-                    <Text style={styles.sidebarBrandCaption}>
-                      ADMIN PORTAL
-                    </Text>
+                    <Text style={styles.sidebarBrandName}>AttendUMM</Text>
+                    <Text style={styles.sidebarBrandCaption}>ADMIN PORTAL</Text>
                   </View>
                 </View>
 
-                <Pressable
-                  onPress={closeMenu}
-                  style={styles.sidebarClose}
-                >
+                <Pressable onPress={closeMenu} style={styles.sidebarClose}>
                   <Text style={styles.sidebarCloseText}>×</Text>
                 </Pressable>
               </View>
 
               <View style={styles.sidebarUser}>
-                <Text style={styles.sidebarUserLabel}>
-                  ADMINISTRATOR
-                </Text>
-                <Text style={styles.sidebarUserName}>
-                  {adminName}
-                </Text>
+                <Text style={styles.sidebarUserLabel}>ADMINISTRATOR</Text>
+                <Text style={styles.sidebarUserName}>{adminName}</Text>
               </View>
 
-              <Text style={styles.sidebarSectionTitle}>
-                MENU NAVIGASI
-              </Text>
+              <Text style={styles.sidebarSectionTitle}>MENU NAVIGASI</Text>
 
-              <Pressable
-                style={styles.sidebarItem}
-                onPress={scrollToTop}
-              >
+              <Pressable style={styles.sidebarItem} onPress={scrollToTop}>
                 <Text style={styles.sidebarItemIcon}>⌂</Text>
-                <Text style={styles.sidebarItemText}>
-                  Dashboard Admin
-                </Text>
+                <Text style={styles.sidebarItemText}>Dashboard Admin</Text>
               </Pressable>
 
               <Pressable
@@ -817,9 +1015,7 @@ export default function AdminIndex() {
                 onPress={() => scrollToSection("mahasiswa")}
               >
                 <Text style={styles.sidebarItemIcon}>♙</Text>
-                <Text style={styles.sidebarItemText}>
-                  Data Mahasiswa
-                </Text>
+                <Text style={styles.sidebarItemText}>Data Mahasiswa</Text>
               </Pressable>
 
               <Pressable
@@ -827,9 +1023,7 @@ export default function AdminIndex() {
                 onPress={() => scrollToSection("presensi")}
               >
                 <Text style={styles.sidebarItemIcon}>▤</Text>
-                <Text style={styles.sidebarItemText}>
-                  Rekap Presensi
-                </Text>
+                <Text style={styles.sidebarItemText}>Rekap Presensi</Text>
               </Pressable>
 
               <Pressable
@@ -837,27 +1031,18 @@ export default function AdminIndex() {
                 onPress={() => scrollToSection("izin")}
               >
                 <Text style={styles.sidebarItemIcon}>✉</Text>
-                <Text style={styles.sidebarItemText}>
-                  Pengajuan Izin
-                </Text>
+                <Text style={styles.sidebarItemText}>Pengajuan Izin</Text>
               </Pressable>
 
               <View style={styles.sidebarBottom}>
                 <View style={styles.sidebarDivider} />
 
-                <Pressable
-                  style={styles.sidebarLogout}
-                  onPress={handleLogout}
-                >
+                <Pressable style={styles.sidebarLogout} onPress={handleLogout}>
                   <Text style={styles.sidebarLogoutIcon}>↪</Text>
-                  <Text style={styles.sidebarLogoutText}>
-                    Keluar dari akun
-                  </Text>
+                  <Text style={styles.sidebarLogoutText}>Keluar dari akun</Text>
                 </Pressable>
 
-                <Text style={styles.sidebarCopyright}>
-                  © 2026 AttendUMM
-                </Text>
+                <Text style={styles.sidebarCopyright}>© 2026 AttendUMM</Text>
               </View>
             </Animated.View>
           </View>
@@ -888,37 +1073,184 @@ export default function AdminIndex() {
             label="Mahasiswa"
             color={C.maroon}
           />
-          <StatCard
-            number={totalHadir}
-            label="Total Hadir"
-            color={C.green}
-          />
+          <StatCard number={totalHadir} label="Total Hadir" color={C.green} />
           <StatCard
             number={pendingRequests}
             label="Izin Menunggu"
             color={C.yellow}
           />
-          <StatCard
-            number={totalAlpha}
-            label="Total Alpha"
-            color={C.red}
+          <StatCard number={totalAlpha} label="Total Alpha" color={C.red} />
+        </View>
+
+        {/* REMOTE PUSH COMPOSER */}
+        <View
+          style={{
+            backgroundColor: C.white,
+            borderWidth: 1,
+            borderColor: C.border,
+            borderRadius: 16,
+            padding: 16,
+            marginBottom: 20,
+          }}
+        >
+          <Text
+            style={{
+              color: C.maroon,
+              fontSize: 13,
+              fontWeight: "800",
+              letterSpacing: 0.5,
+            }}
+          >
+            REMOTE PUSH NOTIFICATION
+          </Text>
+          <Text
+            style={{
+              color: C.text,
+              fontSize: 17,
+              fontWeight: "700",
+              marginTop: 5,
+            }}
+          >
+            Kirim notifikasi ke mahasiswa
+          </Text>
+          <Text
+            style={{
+              color: C.muted,
+              fontSize: 12,
+              lineHeight: 18,
+              marginTop: 5,
+            }}
+          >
+            Pilih penerima yang sudah mendaftarkan Expo Push Token dari
+            dashboard mahasiswa.
+          </Text>
+          <Text
+            style={{
+              color: C.text,
+              fontSize: 12,
+              fontWeight: "700",
+              marginTop: 14,
+              marginBottom: 6,
+            }}
+          >
+            Penerima
+          </Text>
+          <ScrollView
+            style={{
+              maxHeight: 160,
+              borderWidth: 1,
+              borderColor: C.border,
+              borderRadius: 9,
+            }}
+            nestedScrollEnabled
+          >
+            {students.map((student) => (
+              <Pressable
+                key={student.id}
+                onPress={() => setPushTargetId(student.id)}
+                style={{
+                  padding: 11,
+                  backgroundColor:
+                    pushTargetId === student.id ? C.soft : C.white,
+                  borderBottomWidth: 1,
+                  borderBottomColor: C.border,
+                }}
+              >
+                <Text
+                  style={{ color: C.text, fontWeight: "700", fontSize: 13 }}
+                >
+                  {student.nama || "Tanpa nama"}
+                </Text>
+                <Text style={{ color: C.muted, fontSize: 11 }}>
+                  NIM: {student.nim || "-"}{" "}
+                  {pushTargetId === student.id ? " · Dipilih" : ""}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+          <Text
+            style={{
+              color: C.text,
+              fontSize: 12,
+              fontWeight: "700",
+              marginTop: 12,
+              marginBottom: 6,
+            }}
+          >
+            Judul
+          </Text>
+          <TextInput
+            value={pushTitle}
+            onChangeText={setPushTitle}
+            placeholder="Judul notifikasi"
+            style={{
+              borderWidth: 1,
+              borderColor: C.border,
+              borderRadius: 9,
+              padding: 11,
+              color: C.text,
+            }}
           />
+          <Text
+            style={{
+              color: C.text,
+              fontSize: 12,
+              fontWeight: "700",
+              marginTop: 12,
+              marginBottom: 6,
+            }}
+          >
+            Pesan
+          </Text>
+          <TextInput
+            value={pushBody}
+            onChangeText={setPushBody}
+            placeholder="Tulis pesan untuk mahasiswa..."
+            multiline
+            textAlignVertical="top"
+            style={{
+              minHeight: 90,
+              borderWidth: 1,
+              borderColor: C.border,
+              borderRadius: 9,
+              padding: 11,
+              color: C.text,
+            }}
+          />
+          {pushResult ? (
+            <Text style={{ color: C.green, fontSize: 12, marginTop: 8 }}>
+              {pushResult}
+            </Text>
+          ) : null}
+          <Pressable
+            onPress={() => void handleSendRemotePush()}
+            disabled={pushSending || !students.length}
+            style={{
+              backgroundColor: C.maroon,
+              borderRadius: 9,
+              paddingVertical: 13,
+              alignItems: "center",
+              marginTop: 12,
+              opacity: pushSending || !students.length ? 0.55 : 1,
+            }}
+          >
+            <Text style={{ color: C.white, fontWeight: "700" }}>
+              {pushSending ? "Mengirim..." : "Kirim Push Notification"}
+            </Text>
+          </Pressable>
         </View>
 
         {/* STUDENT DATA */}
         <View
           onLayout={(event) => {
-            sectionPositions.current.mahasiswa =
-              event.nativeEvent.layout.y;
+            sectionPositions.current.mahasiswa = event.nativeEvent.layout.y;
           }}
         >
           <SectionHeading title="Data Mahasiswa" />
 
           <View style={styles.card}>
             <View style={styles.cardTop}>
-              <Text style={styles.cardTitle}>
-                Mahasiswa Terdaftar
-              </Text>
+              <Text style={styles.cardTitle}>Mahasiswa Terdaftar</Text>
 
               <View style={styles.countBadge}>
                 <Text style={styles.countBadgeText}>
@@ -957,9 +1289,7 @@ export default function AdminIndex() {
                   </View>
 
                   <View style={styles.studentRoleBadge}>
-                    <Text style={styles.studentRoleText}>
-                      Mahasiswa
-                    </Text>
+                    <Text style={styles.studentRoleText}>Mahasiswa</Text>
                   </View>
                 </View>
               ))
@@ -970,61 +1300,35 @@ export default function AdminIndex() {
         {/* ATTENDANCE */}
         <View
           onLayout={(event) => {
-            sectionPositions.current.presensi =
-              event.nativeEvent.layout.y;
+            sectionPositions.current.presensi = event.nativeEvent.layout.y;
           }}
         >
           <SectionHeading title="Rekap Presensi" />
 
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>
-              Ringkasan Kehadiran
-            </Text>
+            <Text style={styles.cardTitle}>Ringkasan Kehadiran</Text>
 
             <Text style={styles.cardDescription}>
               Rekap berdasarkan data presensi yang berhasil diambil.
             </Text>
 
-            <AttendanceRow
-              label="Hadir"
-              value={totalHadir}
-              color={C.green}
-            />
-            <AttendanceRow
-              label="Izin"
-              value={totalIzin}
-              color={C.yellow}
-            />
-            <AttendanceRow
-              label="Alpha"
-              value={totalAlpha}
-              color={C.red}
-            />
+            <AttendanceRow label="Hadir" value={totalHadir} color={C.green} />
+            <AttendanceRow label="Izin" value={totalIzin} color={C.yellow} />
+            <AttendanceRow label="Alpha" value={totalAlpha} color={C.red} />
 
             <View style={styles.totalAttendance}>
-              <Text style={styles.totalLabel}>
-                Total Catatan Presensi
-              </Text>
-              <Text style={styles.totalValue}>
-                {totalAttendance}
-              </Text>
+              <Text style={styles.totalLabel}>Total Catatan Presensi</Text>
+              <Text style={styles.totalValue}>{totalAttendance}</Text>
             </View>
 
             <View style={styles.percentageHeader}>
-              <Text style={styles.percentageTitle}>
-                Persentase Kehadiran
-              </Text>
-              <Text style={styles.percentageNumber}>
-                {percentage}%
-              </Text>
+              <Text style={styles.percentageTitle}>Persentase Kehadiran</Text>
+              <Text style={styles.percentageNumber}>{percentage}%</Text>
             </View>
 
             <View style={styles.progressBackground}>
               <View
-                style={[
-                  styles.progressFill,
-                  { width: `${percentage}%` },
-                ]}
+                style={[styles.progressFill, { width: `${percentage}%` }]}
               />
             </View>
           </View>
@@ -1033,17 +1337,14 @@ export default function AdminIndex() {
         {/* LEAVE REQUESTS */}
         <View
           onLayout={(event) => {
-            sectionPositions.current.izin =
-              event.nativeEvent.layout.y;
+            sectionPositions.current.izin = event.nativeEvent.layout.y;
           }}
         >
           <SectionHeading title="Pengajuan Izin" />
 
           <View style={styles.card}>
             <View style={styles.cardTop}>
-              <Text style={styles.cardTitle}>
-                Permohonan Mahasiswa
-              </Text>
+              <Text style={styles.cardTitle}>Permohonan Mahasiswa</Text>
 
               <View style={styles.pendingBadge}>
                 <Text style={styles.pendingBadgeText}>
@@ -1057,9 +1358,7 @@ export default function AdminIndex() {
             </Text>
 
             {leaveRequests.length === 0 ? (
-              <Text style={styles.emptyText}>
-                Belum ada pengajuan izin.
-              </Text>
+              <Text style={styles.emptyText}>Belum ada pengajuan izin.</Text>
             ) : (
               leaveRequests.map((request) => (
                 <View key={request.id} style={styles.requestItem}>
@@ -1102,12 +1401,9 @@ export default function AdminIndex() {
                         disabled={processingId === request.id}
                         style={[
                           styles.approveButton,
-                          processingId === request.id &&
-                            styles.disabledButton,
+                          processingId === request.id && styles.disabledButton,
                         ]}
-                        onPress={() =>
-                          updateLeaveStatus(request, "Disetujui")
-                        }
+                        onPress={() => updateLeaveStatus(request, "Disetujui")}
                       >
                         <Text style={styles.actionButtonText}>
                           {processingId === request.id
@@ -1120,16 +1416,11 @@ export default function AdminIndex() {
                         disabled={processingId === request.id}
                         style={[
                           styles.rejectButton,
-                          processingId === request.id &&
-                            styles.disabledButton,
+                          processingId === request.id && styles.disabledButton,
                         ]}
-                        onPress={() =>
-                          updateLeaveStatus(request, "Ditolak")
-                        }
+                        onPress={() => updateLeaveStatus(request, "Ditolak")}
                       >
-                        <Text style={styles.actionButtonText}>
-                          Tolak
-                        </Text>
+                        <Text style={styles.actionButtonText}>Tolak</Text>
                       </Pressable>
                     </View>
                   )}
@@ -1184,20 +1475,14 @@ export default function AdminIndex() {
                   </View>
 
                   <View style={styles.studentInfo}>
-                    <Text style={styles.studentName}>
-                      {student.name}
-                    </Text>
-                    <Text style={styles.studentDetail}>
-                      {student.email}
-                    </Text>
+                    <Text style={styles.studentName}>{student.name}</Text>
+                    <Text style={styles.studentDetail}>{student.email}</Text>
                   </View>
                 </View>
               ))}
 
               {apiStudents.length === 0 && (
-                <Text style={styles.emptyText}>
-                  Tidak ada data API.
-                </Text>
+                <Text style={styles.emptyText}>Tidak ada data API.</Text>
               )}
             </View>
           )}
@@ -1213,9 +1498,7 @@ export default function AdminIndex() {
 
               <View>
                 <Text style={styles.footerBrand}>AttendUMM</Text>
-                <Text style={styles.footerDescription}>
-                  Admin Portal
-                </Text>
+                <Text style={styles.footerDescription}>Admin Portal</Text>
               </View>
             </View>
 
@@ -1248,13 +1531,11 @@ export default function AdminIndex() {
               <Text style={styles.logoutModalIcon}>↪</Text>
             </View>
 
-            <Text style={styles.logoutModalTitle}>
-              Keluar dari AttendUMM?
-            </Text>
+            <Text style={styles.logoutModalTitle}>Keluar dari AttendUMM?</Text>
 
             <Text style={styles.logoutModalDescription}>
-              Apakah Anda yakin ingin mengakhiri sesi akun ini? Anda perlu
-              login kembali untuk mengakses AttendUMM.
+              Apakah Anda yakin ingin mengakhiri sesi akun ini? Anda perlu login
+              kembali untuk mengakses AttendUMM.
             </Text>
 
             {logoutError !== "" && (
@@ -1315,7 +1596,9 @@ export default function AdminIndex() {
             </View>
 
             <Text style={styles.logoutModalTitle}>
-              {pendingLeaveAction?.status === "Disetujui" ? "Setujui Pengajuan?" : "Tolak Pengajuan?"}
+              {pendingLeaveAction?.status === "Disetujui"
+                ? "Setujui Pengajuan?"
+                : "Tolak Pengajuan?"}
             </Text>
 
             <Text style={styles.logoutModalDescription}>
@@ -1345,7 +1628,9 @@ export default function AdminIndex() {
               <Pressable
                 style={[
                   styles.confirmLogoutButton,
-                  pendingLeaveAction?.status === "Ditolak" && { backgroundColor: C.red },
+                  pendingLeaveAction?.status === "Ditolak" && {
+                    backgroundColor: C.red,
+                  },
                   processingId !== null && styles.disabledButton,
                 ]}
                 onPress={() => void confirmLeaveStatus()}
@@ -1355,7 +1640,9 @@ export default function AdminIndex() {
                   <ActivityIndicator color={C.white} size="small" />
                 ) : (
                   <Text style={styles.confirmLogoutText}>
-                    {pendingLeaveAction?.status === "Disetujui" ? "Ya, Setujui" : "Ya, Tolak"}
+                    {pendingLeaveAction?.status === "Disetujui"
+                      ? "Ya, Setujui"
+                      : "Ya, Tolak"}
                   </Text>
                 )}
               </Pressable>
@@ -1365,7 +1652,16 @@ export default function AdminIndex() {
       </Modal>
 
       {toastMessage ? (
-        <Animated.View pointerEvents="none" style={[styles.toastContainer, { opacity: toastOpacity, transform: [{ translateY: toastTranslateY }] }]}>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.toastContainer,
+            {
+              opacity: toastOpacity,
+              transform: [{ translateY: toastTranslateY }],
+            },
+          ]}
+        >
           <View style={styles.toastTopRow}>
             <View style={styles.toastBrandRow}>
               <View style={styles.toastIconWrap}>
@@ -1377,7 +1673,9 @@ export default function AdminIndex() {
               <Text style={styles.toastStatusText}>INFO</Text>
             </View>
           </View>
-          <Text style={styles.toastTitle} numberOfLines={2}>{toastTitle}</Text>
+          <Text style={styles.toastTitle} numberOfLines={2}>
+            {toastTitle}
+          </Text>
           <Text style={styles.toastText}>{toastMessage}</Text>
         </Animated.View>
       ) : null}

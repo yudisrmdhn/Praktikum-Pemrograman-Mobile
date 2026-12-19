@@ -1,3 +1,5 @@
+import { LinearGradient } from "expo-linear-gradient";
+import { Redirect, useFocusEffect, useRouter } from "expo-router";
 import {
   useCallback,
   useContext,
@@ -6,7 +8,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useFocusEffect, useRouter } from "expo-router";
 import {
   ActivityIndicator,
   Alert,
@@ -16,15 +17,24 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 
 import { AuthContext } from "../contexts/AuthContext";
 import { addAttendance, getAttendance } from "../services/attendance";
+import {
+  cancelLocalNotification,
+  getScheduledNotifications,
+  requestNotificationPermission,
+  scheduleDailyNotification,
+  scheduleWeeklyNotification,
+  sendLocalNotification,
+} from "../services/notification";
+import { registerPushToken } from "../services/pushNotificationService";
 import { supabase } from "../services/supabase";
+
+import * as Clipboard from "expo-clipboard";
 
 const C = {
   maroon: "#641E32",
@@ -176,15 +186,9 @@ const courses: Course[] = [
 const days = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
 
 const getTodayName = () =>
-  [
-    "Minggu",
-    "Senin",
-    "Selasa",
-    "Rabu",
-    "Kamis",
-    "Jumat",
-    "Sabtu",
-  ][new Date().getDay()];
+  ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"][
+    new Date().getDay()
+  ];
 
 const getLocalDate = () => {
   const date = new Date();
@@ -227,16 +231,48 @@ export default function Dashboard() {
   const auth = useContext(AuthContext);
   const profile = auth?.profile;
 
+  const [nimClipboard, setNimClipboard] = useState("");
+  const handleReadClipboard = async () => {
+    try {
+      const copiedText = await Clipboard.getStringAsync();
+
+      if (!copiedText.trim()) {
+        Alert.alert("Informasi", "Clipboard masih kosong.");
+        return;
+      }
+
+      setNimClipboard(copiedText.trim());
+    } catch (error) {
+      Alert.alert("Error", "Gagal membaca clipboard.");
+    }
+  };
+
   const { width } = useWindowDimensions();
 
   const [selectedDay, setSelectedDay] = useState(() =>
-    days.includes(getTodayName()) ? getTodayName() : "Senin"
+    days.includes(getTodayName()) ? getTodayName() : "Senin",
   );
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
 
   const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [practicalCourses, setPracticalCourses] = useState<Course[]>([]);
+  const [reminderIds, setReminderIds] = useState<Record<string, string>>({});
+  const [reminderLoading, setReminderLoading] = useState<string | null>(null);
+  const [testDelayId, setTestDelayId] = useState<string | null>(null);
+  const testDelayIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
+    null,
+  );
+  const [testNoonId, setTestNoonId] = useState<string | null>(null);
+  const [testScheduleLoading, setTestScheduleLoading] = useState<string | null>(
+    null,
+  );
+  const [expoPushToken, setExpoPushToken] = useState<string | null>(null);
+  const [pushTokenLoading, setPushTokenLoading] = useState(false);
+  const [pushTokenError, setPushTokenError] = useState<string | null>(null);
+
+  // Mode uji: jadwal dummy hanya tampil di aplikasi dan tidak disimpan ke Supabase.
+  const testMode = true;
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -250,12 +286,18 @@ export default function Dashboard() {
   const [logoutModalVisible, setLogoutModalVisible] = useState(false);
   const [logoutLoading, setLogoutLoading] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const logoutOpeningRef = useRef(false);
+  const logoutOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [clock, setClock] = useState(new Date());
   const [showNotificationPanel, setShowNotificationPanel] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [notificationFilter, setNotificationFilter] = useState<"all" | "unread">("all");
+  const [notificationFilter, setNotificationFilter] = useState<
+    "all" | "unread"
+  >("all");
   const [showAllNotifications, setShowAllNotifications] = useState(false);
-  const [markingNotificationId, setMarkingNotificationId] = useState<string | null>(null);
+  const [markingNotificationId, setMarkingNotificationId] = useState<
+    string | null
+  >(null);
   const initialNotificationToastShown = useRef(false);
   const [toastTitle, setToastTitle] = useState("Pemberitahuan baru");
   const [toastMessage, setToastMessage] = useState("");
@@ -263,6 +305,7 @@ export default function Dashboard() {
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const leaveStatusCache = useRef(new Map<string, string>());
+  const syncingAlpha = useRef(false);
 
   const menuTranslateX = useRef(new Animated.Value(400)).current;
 
@@ -322,7 +365,9 @@ export default function Dashboard() {
 
       if (error) throw error;
       const requests = (data ?? []) as LeaveRequest[];
-      leaveStatusCache.current = new Map(requests.map((item) => [item.id, item.status]));
+      leaveStatusCache.current = new Map(
+        requests.map((item) => [item.id, item.status]),
+      );
       setLeaveRequests(requests);
     } catch (error) {
       console.error("Gagal mengambil pengajuan izin:", error);
@@ -341,7 +386,7 @@ export default function Dashboard() {
       const { data, error } = await supabase
         .from("schedules")
         .select(
-          "id, user_id, hari, mata_kuliah, jenis, waktu_mulai, waktu_selesai, kelas, laboratorium, ruangan"
+          "id, user_id, hari, mata_kuliah, jenis, waktu_mulai, waktu_selesai, kelas, laboratorium, ruangan",
         )
         .eq("user_id", userId)
         .eq("jenis", "praktikum")
@@ -367,7 +412,7 @@ export default function Dashboard() {
             className: item.kelas || "-",
             room: room || "-",
           };
-        }
+        },
       );
 
       setPracticalCourses(mappedSchedules);
@@ -385,7 +430,7 @@ export default function Dashboard() {
         void loadLeaveRequests();
       }
       return undefined;
-    }, [auth?.role, loadLeaveRequests])
+    }, [auth?.role, loadLeaveRequests]),
   );
 
   const refreshData = useCallback(async () => {
@@ -442,37 +487,65 @@ export default function Dashboard() {
           .maybeSingle();
         if (checkError) throw checkError;
         if (!checkData?.is_read) {
-          throw new Error("Status baca tidak berubah. Periksa policy UPDATE notifications untuk akun ini.");
+          throw new Error(
+            "Status baca tidak berubah. Periksa policy UPDATE notifications untuk akun ini.",
+          );
         }
       }
-      setNotifications((current) => current.map((item) =>
-        item.id === notificationId ? { ...item, read: true } : item
-      ));
+      setNotifications((current) =>
+        current.map((item) =>
+          item.id === notificationId ? { ...item, read: true } : item,
+        ),
+      );
     } catch (error) {
       console.error("Gagal menandai notifikasi mahasiswa:", error);
-      Alert.alert("Gagal", error instanceof Error ? error.message : "Notifikasi belum berhasil ditandai dibaca.");
+      Alert.alert(
+        "Gagal",
+        error instanceof Error
+          ? error.message
+          : "Notifikasi belum berhasil ditandai dibaca.",
+      );
     } finally {
       setMarkingNotificationId(null);
     }
   };
 
-  const showNotificationToast = useCallback((title: string, message: string) => {
-    setToastTitle(title);
-    setToastMessage(message);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTranslateY.setValue(-120);
-    toastOpacity.setValue(0);
-    Animated.parallel([
-      Animated.timing(toastTranslateY, { toValue: 0, duration: 300, useNativeDriver: true }),
-      Animated.timing(toastOpacity, { toValue: 1, duration: 220, useNativeDriver: true }),
-    ]).start();
-    toastTimer.current = setTimeout(() => {
+  const showNotificationToast = useCallback(
+    (title: string, message: string) => {
+      setToastTitle(title);
+      setToastMessage(message);
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+      toastTranslateY.setValue(-120);
+      toastOpacity.setValue(0);
       Animated.parallel([
-        Animated.timing(toastTranslateY, { toValue: -190, duration: 220, useNativeDriver: true }),
-        Animated.timing(toastOpacity, { toValue: 0, duration: 220, useNativeDriver: true }),
+        Animated.timing(toastTranslateY, {
+          toValue: 0,
+          duration: 300,
+          useNativeDriver: true,
+        }),
+        Animated.timing(toastOpacity, {
+          toValue: 1,
+          duration: 220,
+          useNativeDriver: true,
+        }),
       ]).start();
-    }, 4500);
-  }, [toastOpacity, toastTranslateY]);
+      toastTimer.current = setTimeout(() => {
+        Animated.parallel([
+          Animated.timing(toastTranslateY, {
+            toValue: -190,
+            duration: 220,
+            useNativeDriver: true,
+          }),
+          Animated.timing(toastOpacity, {
+            toValue: 0,
+            duration: 220,
+            useNativeDriver: true,
+          }),
+        ]).start();
+      }, 4500);
+    },
+    [toastOpacity, toastTranslateY],
+  );
 
   useEffect(() => {
     return () => {
@@ -480,11 +553,112 @@ export default function Dashboard() {
     };
   }, []);
 
+  // Ambil token perangkat milik akun yang sedang login.
+  const loadRegisteredPushToken = useCallback(async () => {
+    const userId = auth?.session?.user?.id ?? auth?.user?.id;
+    if (!userId || auth?.role !== "mahasiswa") {
+      setExpoPushToken(null);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from("push_tokens")
+      .select("expo_push_token")
+      .eq("user_id", userId)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      console.error("Gagal memuat Expo Push Token:", error);
+      setPushTokenError(error.message);
+      return;
+    }
+
+    setExpoPushToken(data?.expo_push_token ?? null);
+    setPushTokenError(null);
+  }, [auth?.session?.user?.id, auth?.user?.id, auth?.role]);
+
+  // Muat token yang sudah tersimpan, lalu daftarkan otomatis jika belum ada.
+  const pushRegistrationAttempted = useRef<string | null>(null);
+
+  useEffect(() => {
+    const userId = auth?.session?.user?.id ?? auth?.user?.id;
+    if (!userId || auth?.role !== "mahasiswa") {
+      pushRegistrationAttempted.current = null;
+      void loadRegisteredPushToken();
+      return;
+    }
+
+    void (async () => {
+      await loadRegisteredPushToken();
+
+      // Hindari meminta izin berulang kali akibat render ulang.
+      if (pushRegistrationAttempted.current === userId) return;
+      pushRegistrationAttempted.current = userId;
+
+      const token = await registerPushToken();
+      if (token) {
+        setExpoPushToken(token);
+        setPushTokenError(null);
+      } else {
+        setPushTokenError(
+          "Token belum terdaftar. Periksa izin notifikasi dan konfigurasi EAS.",
+        );
+      }
+    })();
+  }, [
+    auth?.session?.user?.id,
+    auth?.user?.id,
+    auth?.role,
+    loadRegisteredPushToken,
+  ]);
+
+  const handleRegisterPushToken = async () => {
+    const userId = auth?.session?.user?.id ?? auth?.user?.id;
+    if (!userId || pushTokenLoading) return;
+
+    setPushTokenLoading(true);
+    setPushTokenError(null);
+    try {
+      const token = await registerPushToken();
+      if (!token) {
+        setPushTokenError(
+          "Pendaftaran token gagal. Periksa izin notifikasi dan konfigurasi EAS.",
+        );
+        Alert.alert(
+          "Pendaftaran Gagal",
+          "Expo Push Token belum berhasil didaftarkan.",
+        );
+        return;
+      }
+
+      setExpoPushToken(token);
+      await loadRegisteredPushToken();
+      Alert.alert(
+        "Berhasil",
+        "Expo Push Token berhasil didaftarkan dan disimpan.",
+      );
+    } finally {
+      setPushTokenLoading(false);
+    }
+  };
+
+  const handleCopyPushToken = async () => {
+    if (!expoPushToken) return;
+    try {
+      await Clipboard.setStringAsync(expoPushToken);
+      Alert.alert("Berhasil", "Expo Push Token berhasil disalin.");
+    } catch (error) {
+      console.error("Gagal menyalin Expo Push Token:", error);
+      Alert.alert("Gagal", "Token tidak berhasil disalin.");
+    }
+  };
+
   const notificationLoginUserId = auth?.session?.user?.id ?? auth?.user?.id;
   useEffect(() => {
     initialNotificationToastShown.current = false;
   }, [notificationLoginUserId]);
-
 
   // Sinkronkan perubahan status pengajuan ke daftar pengajuan mahasiswa.
   // Notifikasi ditangani dari tabel notifications agar tetap tersedia saat offline.
@@ -493,23 +667,31 @@ export default function Dashboard() {
     if (!userId || auth?.role !== "mahasiswa") return;
 
     const channel = supabase
-      .channel(`student-leave-status-${userId}`)
-      .on("postgres_changes", {
-        event: "UPDATE",
-        schema: "public",
-        table: "leave_requests",
-        filter: `user_id=eq.${userId}`,
-      }, (payload) => {
-        const updated = payload.new as LeaveRequest;
-        if (!updated?.id) return;
-        leaveStatusCache.current.set(updated.id, updated.status);
-        setLeaveRequests((current) =>
-          current.map((item) => item.id === updated.id ? { ...item, ...updated } : item)
-        );
-      })
+      .channel(`student-leave-status-${userId}-${Date.now()}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "leave_requests",
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          const updated = payload.new as LeaveRequest;
+          if (!updated?.id) return;
+          leaveStatusCache.current.set(updated.id, updated.status);
+          setLeaveRequests((current) =>
+            current.map((item) =>
+              item.id === updated.id ? { ...item, ...updated } : item,
+            ),
+          );
+        },
+      )
       .subscribe();
 
-    return () => { void supabase.removeChannel(channel); };
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   }, [auth?.session?.user?.id, auth?.user?.id, auth?.role]);
 
   // Muat notifikasi tersimpan saat mahasiswa login, lalu dengarkan notifikasi baru.
@@ -523,7 +705,12 @@ export default function Dashboard() {
       title: item.title,
       message: item.message,
       createdAt: item.created_at,
-      color: item.type === "leave_rejected" ? C.red : item.type === "leave_approved" ? C.green : C.maroon,
+      color:
+        item.type === "leave_rejected"
+          ? C.red
+          : item.type === "leave_approved"
+            ? C.green
+            : C.maroon,
       read: Boolean(item.is_read),
     });
 
@@ -552,39 +739,61 @@ export default function Dashboard() {
     void loadNotifications();
 
     const channel = supabase
-      .channel(`student-notifications-${userId}`)
-      .on("postgres_changes", {
-        event: "INSERT",
-        schema: "public",
-        table: "notifications",
-        filter: `user_id=eq.${userId}`,
-      }, (payload) => {
-        const notification = mapNotification(payload.new);
-        setNotifications((current) => {
-          if (current.some((item) => item.id === notification.id)) return current;
-          return [notification, ...current];
-        });
-        initialNotificationToastShown.current = true;
-        showNotificationToast(notification.title, notification.message);
-      })
+      .channel(`student-notifications-${userId}-${Date.now()}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          const notification = mapNotification(payload.new);
+          setNotifications((current) => {
+            if (current.some((item) => item.id === notification.id))
+              return current;
+            return [notification, ...current];
+          });
+          initialNotificationToastShown.current = true;
+          showNotificationToast(notification.title, notification.message);
+        },
+      )
       .subscribe();
 
     return () => {
       active = false;
       void supabase.removeChannel(channel);
     };
-  }, [auth?.session?.user?.id, auth?.user?.id, auth?.role, showNotificationToast]);
+  }, [
+    auth?.session?.user?.id,
+    auth?.user?.id,
+    auth?.role,
+    showNotificationToast,
+  ]);
 
-  const filteredNotifications = notificationFilter === "unread"
-    ? notifications.filter((item) => !item.read)
-    : notifications;
+  const filteredNotifications =
+    notificationFilter === "unread"
+      ? notifications.filter((item) => !item.read)
+      : notifications;
   const visibleNotifications = showAllNotifications
     ? filteredNotifications
     : filteredNotifications.slice(0, 10);
 
+  const testCourse: Course = {
+    id: "TEST-NOTIFICATION",
+    day: getTodayName(),
+    name: "TES NOTIFIKASI",
+    startTime: "00:00",
+    endTime: "23:59",
+    time: "00.00–23.59",
+    className: "TEST",
+    room: "Uji Coba Notifikasi",
+  };
+
   const allCourses = useMemo(
-    () => [...courses, ...practicalCourses],
-    [practicalCourses]
+    () => [...courses, ...practicalCourses, ...(testMode ? [testCourse] : [])],
+    [practicalCourses, testMode],
   );
 
   const coursesByDay = useMemo(
@@ -592,7 +801,7 @@ export default function Dashboard() {
       allCourses
         .filter((course) => course.day === selectedDay)
         .sort((a, b) => a.startTime.localeCompare(b.startTime)),
-    [allCourses, selectedDay]
+    [allCourses, selectedDay],
   );
 
   const handleDaySelect = (day: string) => {
@@ -605,6 +814,221 @@ export default function Dashboard() {
     setSelectedCourse(course);
     setShowLeaveForm(false);
     setLeaveReason("");
+  };
+
+  // Muat status pengingat dari notifikasi yang masih terjadwal di perangkat.
+  const refreshCourseReminders = useCallback(async () => {
+    const scheduled = await getScheduledNotifications();
+    const next: Record<string, string> = {};
+    scheduled.forEach((item) => {
+      const courseId = item.content.data?.courseId;
+      if (typeof courseId === "string") next[courseId] = item.identifier;
+    });
+    setReminderIds(next);
+  }, []);
+
+  useEffect(() => {
+    void refreshCourseReminders();
+  }, [refreshCourseReminders, practicalCourses]);
+
+  // Pulihkan status pengingat harian pukul 12.00 dari jadwal lokal perangkat.
+  // Pengulangan 5 detik memakai timer saat dashboard aktif, bukan scheduled notification,
+  // karena iOS membatasi repeating notification native dengan interval sangat pendek.
+  useEffect(() => {
+    const refreshTestReminders = async () => {
+      const scheduled = await getScheduledNotifications();
+      const noon = scheduled.find(
+        (item) => item.content.data?.testNotificationType === "daily-noon",
+      );
+      setTestNoonId(noon?.identifier ?? null);
+    };
+    void refreshTestReminders();
+
+    return () => {
+      if (testDelayIntervalRef.current) {
+        clearInterval(testDelayIntervalRef.current);
+        testDelayIntervalRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleTestDelay = async () => {
+    if (testScheduleLoading) return;
+    setTestScheduleLoading("delay");
+    try {
+      if (testDelayIntervalRef.current) {
+        Alert.alert("Sudah aktif", "Pengingat 5 detik sudah aktif.");
+        return;
+      }
+
+      const permissionGranted = await requestNotificationPermission();
+      if (!permissionGranted) {
+        Alert.alert(
+          "Izin diperlukan",
+          "Aktifkan izin notifikasi untuk menjalankan tes.",
+        );
+        return;
+      }
+
+      testDelayIntervalRef.current = setInterval(() => {
+        void sendLocalNotification(
+          "Tes Notifikasi 5 Detik",
+          "Notifikasi uji AttendUMM.",
+        );
+      }, 5000);
+      setTestDelayId("running-5s-interval");
+      Alert.alert("Berhasil", "Tes notifikasi 5 detik diaktifkan.");
+    } finally {
+      setTestScheduleLoading(null);
+    }
+  };
+
+  const cancelTestDelay = async () => {
+    if (!testDelayIntervalRef.current || testScheduleLoading) return;
+    setTestScheduleLoading("cancel-delay");
+    try {
+      clearInterval(testDelayIntervalRef.current);
+      testDelayIntervalRef.current = null;
+      setTestDelayId(null);
+      Alert.alert("Dibatalkan", "Tes notifikasi 5 detik dihentikan.");
+    } finally {
+      setTestScheduleLoading(null);
+    }
+  };
+
+  const scheduleTestNoon = async () => {
+    if (testScheduleLoading) return;
+    setTestScheduleLoading("noon");
+    try {
+      if (testNoonId) {
+        Alert.alert("Sudah aktif", "Pengingat pukul 12.00 sudah aktif.");
+        return;
+      }
+      const id = await scheduleDailyNotification(
+        "Tes Notifikasi Pukul 12.00",
+        "Ini adalah notifikasi uji harian AttendUMM.",
+        12,
+        0,
+        { testNotificationType: "daily-noon" },
+      );
+      if (!id) {
+        Alert.alert(
+          "Gagal",
+          "Notifikasi pukul 12.00 tidak dapat dijadwalkan. Periksa izin notifikasi.",
+        );
+        return;
+      }
+      setTestNoonId(id);
+      Alert.alert("Berhasil", "Pengingat pukul 12.00 berhasil diaktifkan.");
+    } finally {
+      setTestScheduleLoading(null);
+    }
+  };
+
+  const cancelTestNoon = async () => {
+    if (!testNoonId || testScheduleLoading) return;
+    setTestScheduleLoading("cancel-noon");
+    try {
+      await cancelLocalNotification(testNoonId);
+      setTestNoonId(null);
+      Alert.alert(
+        "Dibatalkan",
+        "Notifikasi harian pukul 12.00 berhasil dibatalkan.",
+      );
+    } finally {
+      setTestScheduleLoading(null);
+    }
+  };
+
+  const toggleCourseReminder = async (course: Course) => {
+    const courseId = String(course.id);
+    if (courseId === "TEST-NOTIFICATION") return;
+    if (reminderLoading) return;
+    setReminderLoading(courseId);
+
+    try {
+      const existingId = reminderIds[courseId];
+      if (existingId) {
+        await cancelLocalNotification(existingId);
+        setReminderIds((current) => {
+          const updated = { ...current };
+          delete updated[courseId];
+          return updated;
+        });
+        return;
+      }
+
+      const weekdayMap: Record<string, number> = {
+        Minggu: 1,
+        Senin: 2,
+        Selasa: 3,
+        Rabu: 4,
+        Kamis: 5,
+        Jumat: 6,
+        Sabtu: 7,
+      };
+      const weekday = weekdayMap[course.day];
+      const [startHour, startMinute] = course.startTime.split(":").map(Number);
+      if (
+        !weekday ||
+        !Number.isFinite(startHour) ||
+        !Number.isFinite(startMinute)
+      ) {
+        Alert.alert(
+          "Jadwal tidak valid",
+          "Hari atau jam mata kuliah tidak dapat dibaca.",
+        );
+        return;
+      }
+
+      const reminderDate = new Date();
+      reminderDate.setHours(startHour, startMinute - 15, 0, 0);
+      const notificationHour = reminderDate.getHours();
+      const notificationMinute = reminderDate.getMinutes();
+
+      const notificationId = await scheduleWeeklyNotification(
+        `Pengingat ${course.name}`,
+        `${course.name} dimulai 15 menit lagi. Bersiap untuk perkuliahan.`,
+        weekday,
+        notificationHour,
+        notificationMinute,
+        courseId,
+      );
+
+      if (!notificationId) {
+        Alert.alert(
+          "Pengingat gagal",
+          "Periksa izin notifikasi dan jadwal mata kuliah.",
+        );
+        return;
+      }
+
+      setReminderIds((current) => ({ ...current, [courseId]: notificationId }));
+    } finally {
+      setReminderLoading(null);
+    }
+  };
+
+  const cancelCourseReminder = async (course: Course) => {
+    const courseId = String(course.id);
+    const existingId = reminderIds[courseId];
+    if (!existingId || reminderLoading) return;
+
+    setReminderLoading(courseId);
+    try {
+      await cancelLocalNotification(existingId);
+      setReminderIds((current) => {
+        const updated = { ...current };
+        delete updated[courseId];
+        return updated;
+      });
+      Alert.alert(
+        "Pengingat dibatalkan",
+        `Pengingat ${course.name} berhasil dibatalkan.`,
+      );
+    } finally {
+      setReminderLoading(null);
+    }
   };
 
   const getCourseAttendance = (courseName: string) => {
@@ -623,7 +1047,7 @@ export default function Dashboard() {
     if (existing) return existing.status;
 
     const request = leaveRequests.find(
-      (item) => item.mata_kuliah === courseName && item.tanggal === today
+      (item) => item.mata_kuliah === courseName && item.tanggal === today,
     );
 
     if (request?.status === "Menunggu") return "Menunggu";
@@ -633,16 +1057,132 @@ export default function Dashboard() {
     return null;
   };
 
+  // Simpan Alpha ke database setelah jadwal hari ini berakhir.
+  // Jadwal yang sudah memiliki presensi atau izin aktif tidak diubah.
+  const syncExpiredAlpha = useCallback(async () => {
+    const userId = auth?.session?.user?.id ?? auth?.user?.id;
+
+    if (
+      syncingAlpha.current ||
+      auth?.role !== "mahasiswa" ||
+      !userId ||
+      !profile?.nim
+    ) {
+      return;
+    }
+
+    syncingAlpha.current = true;
+
+    try {
+      const today = getLocalDate();
+      const todayName = getTodayName();
+      const now = new Date();
+      const currentMinutes = now.getHours() * 60 + now.getMinutes();
+
+      const [
+        { data: existingRecords, error: attendanceError },
+        { data: requests, error: leaveError },
+      ] = await Promise.all([
+        supabase
+          .from("attendance")
+          .select("mata_kuliah, status, tanggal, created_at")
+          .eq("user_id", userId)
+          .eq("tanggal", today),
+        supabase
+          .from("leave_requests")
+          .select("mata_kuliah, status, tanggal")
+          .eq("user_id", userId)
+          .eq("tanggal", today),
+      ]);
+
+      if (attendanceError) throw attendanceError;
+      if (leaveError) throw leaveError;
+
+      const todaysCourses = allCourses.filter(
+        (course) =>
+          course.day === todayName && course.id !== "TEST-NOTIFICATION",
+      );
+      let insertedCount = 0;
+
+      for (const course of todaysCourses) {
+        const [endHour, endMinute] = course.endTime.split(":").map(Number);
+        const endMinutes = endHour * 60 + endMinute;
+
+        // Belum waktunya menetapkan Alpha jika jadwal belum selesai.
+        if (currentMinutes < endMinutes) continue;
+
+        const hasAttendance = (existingRecords ?? []).some(
+          (item) => item.mata_kuliah === course.name,
+        );
+        if (hasAttendance) continue;
+
+        const courseRequests = (requests ?? []).filter(
+          (item) => item.mata_kuliah === course.name,
+        );
+        const hasActiveLeave = courseRequests.some(
+          (item) => item.status === "Menunggu" || item.status === "Disetujui",
+        );
+        if (hasActiveLeave) continue;
+
+        // Jika tidak ada presensi atau izin aktif (termasuk izin ditolak), catat Alpha.
+        await addAttendance(profile.nim, course.name, "Alpha", today);
+        insertedCount += 1;
+      }
+
+      if (insertedCount > 0) {
+        await loadAttendance();
+      }
+    } catch (error) {
+      console.error("Gagal menyinkronkan Alpha:", error);
+    } finally {
+      syncingAlpha.current = false;
+    }
+  }, [
+    auth?.role,
+    auth?.session?.user?.id,
+    auth?.user?.id,
+    profile?.nim,
+    allCourses,
+    loadAttendance,
+  ]);
+
+  // Jalankan setelah jadwal dan data akun tersedia.
+  useEffect(() => {
+    if (auth?.role !== "mahasiswa" || !profile?.nim) return;
+    void syncExpiredAlpha();
+  }, [auth?.role, profile?.nim, syncExpiredAlpha]);
+
   const handleAttendance = async () => {
     if (!selectedCourse) {
       Alert.alert("Peringatan", "Pilih mata kuliah terlebih dahulu.");
       return;
     }
 
+    // Jadwal uji hanya mengirim local notification; tidak membuat presensi.
+    if (selectedCourse.id === "TEST-NOTIFICATION") {
+      try {
+        setSubmitting(true);
+        await sendLocalNotification(
+          "Tes Notifikasi AttendUMM",
+          "Local notification berhasil dikirim dari dashboard.",
+        );
+        Alert.alert(
+          "Tes Notifikasi",
+          "Permintaan notifikasi sudah dikirim. Jika izin diberikan, notifikasi akan tampil di perangkat.",
+        );
+      } catch (error) {
+        console.error("Gagal menjalankan tes notifikasi:", error);
+        Alert.alert("Gagal", "Notifikasi tidak berhasil dikirim.");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (selectedDay !== getTodayName()) {
       Alert.alert(
         "Tidak Bisa Presensi",
-        "Presensi hanya bisa dilakukan pada jadwal hari ini."
+        "Presensi hanya bisa dilakukan pada jadwal hari ini.",
       );
       return;
     }
@@ -655,7 +1195,7 @@ export default function Dashboard() {
     if (!isWithinCourseTime(selectedCourse)) {
       Alert.alert(
         "Di Luar Waktu Presensi",
-        "Presensi hanya tersedia selama jam perkuliahan berlangsung."
+        "Presensi hanya tersedia selama jam perkuliahan berlangsung.",
       );
       return;
     }
@@ -665,7 +1205,7 @@ export default function Dashboard() {
     if (existingStatus) {
       Alert.alert(
         "Presensi Tidak Tersedia",
-        `Status mata kuliah ini: ${existingStatus}.`
+        `Status mata kuliah ini: ${existingStatus}.`,
       );
       return;
     }
@@ -677,7 +1217,7 @@ export default function Dashboard() {
 
       Alert.alert(
         "Presensi Berhasil",
-        `Presensi ${selectedCourse.name} berhasil disimpan.`
+        `Presensi ${selectedCourse.name} berhasil disimpan.`,
       );
       setSelectedCourse(null);
     } catch (error) {
@@ -686,7 +1226,7 @@ export default function Dashboard() {
         "Presensi Gagal",
         error instanceof Error
           ? error.message
-          : "Terjadi kesalahan saat menyimpan presensi."
+          : "Terjadi kesalahan saat menyimpan presensi.",
       );
     } finally {
       setSubmitting(false);
@@ -707,7 +1247,7 @@ export default function Dashboard() {
     if (!leaveReason.trim()) {
       Alert.alert(
         "Keterangan Kosong",
-        "Tuliskan alasan pengajuan terlebih dahulu."
+        "Tuliskan alasan pengajuan terlebih dahulu.",
       );
       return;
     }
@@ -715,7 +1255,7 @@ export default function Dashboard() {
     if (selectedDay !== getTodayName()) {
       Alert.alert(
         "Tidak Bisa Mengajukan",
-        "Pengajuan hanya bisa dilakukan untuk jadwal hari ini."
+        "Pengajuan hanya bisa dilakukan untuk jadwal hari ini.",
       );
       return;
     }
@@ -725,7 +1265,7 @@ export default function Dashboard() {
     if (existingStatus) {
       Alert.alert(
         "Pengajuan Tidak Tersedia",
-        `Mata kuliah ini sudah memiliki status: ${existingStatus}.`
+        `Mata kuliah ini sudah memiliki status: ${existingStatus}.`,
       );
       return;
     }
@@ -749,7 +1289,7 @@ export default function Dashboard() {
 
       Alert.alert(
         "Pengajuan Terkirim",
-        "Pengajuan berhasil dikirim dan sedang menunggu persetujuan admin."
+        "Pengajuan berhasil dikirim dan sedang menunggu persetujuan admin.",
       );
 
       setShowLeaveForm(false);
@@ -761,18 +1301,46 @@ export default function Dashboard() {
         "Pengajuan Gagal",
         error instanceof Error
           ? error.message
-          : "Terjadi kesalahan saat mengirim pengajuan."
+          : "Terjadi kesalahan saat mengirim pengajuan.",
       );
     } finally {
       setLeaveSubmitting(false);
     }
   };
 
+  // Tutup native Modal sidebar terlebih dahulu. Jangan menumpuk dua Modal
+  // karena beberapa perangkat Android/iOS dapat kehilangan respons sentuhan.
   const handleLogout = () => {
-    closeMenu();
+    if (logoutLoading || logoutOpeningRef.current) return;
+
+    logoutOpeningRef.current = true;
     setLogoutError("");
-    setLogoutModalVisible(true);
+
+    // Hentikan animasi sidebar yang mungkin masih berjalan.
+    menuTranslateX.stopAnimation();
+
+    // Tutup Modal sidebar secara langsung agar native Modal dilepas.
+    setMenuMounted(false);
+
+    if (logoutOpenTimerRef.current) {
+      clearTimeout(logoutOpenTimerRef.current);
+    }
+
+    // Tunggu proses dismiss native Modal sebelum menampilkan konfirmasi.
+    logoutOpenTimerRef.current = setTimeout(() => {
+      setLogoutModalVisible(true);
+      logoutOpeningRef.current = false;
+      logoutOpenTimerRef.current = null;
+    }, 350);
   };
+
+  useEffect(() => {
+    return () => {
+      if (logoutOpenTimerRef.current) {
+        clearTimeout(logoutOpenTimerRef.current);
+      }
+    };
+  }, []);
 
   const confirmLogout = async () => {
     if (logoutLoading) return;
@@ -781,17 +1349,24 @@ export default function Dashboard() {
       setLogoutLoading(true);
       setLogoutError("");
 
-      const { error } = await supabase.auth.signOut();
-      if (error) throw error;
+      console.log("[LOGOUT MAHASISWA] Memulai proses logout");
+
+      if (!auth?.signOut) {
+        throw new Error("Fungsi logout AuthContext tidak tersedia.");
+      }
+
+      await auth.signOut();
+
+      console.log("[LOGOUT MAHASISWA] AuthContext signOut selesai");
 
       setLogoutModalVisible(false);
       router.replace("/login");
     } catch (error) {
-      console.error("Logout gagal:", error);
+      console.error("[LOGOUT MAHASISWA] Logout gagal:", error);
       setLogoutError(
         error instanceof Error
           ? error.message
-          : "Terjadi kesalahan saat keluar dari akun."
+          : "Terjadi kesalahan saat keluar dari akun.",
       );
     } finally {
       setLogoutLoading(false);
@@ -804,15 +1379,13 @@ export default function Dashboard() {
   };
 
   const totalHadir = attendance.filter(
-    (item) => item.status === "Hadir"
+    (item) => item.status === "Hadir",
   ).length;
 
-  const totalIzin = attendance.filter(
-    (item) => item.status === "Izin"
-  ).length;
+  const totalIzin = attendance.filter((item) => item.status === "Izin").length;
 
   const totalAlpha = attendance.filter(
-    (item) => item.status === "Alpha"
+    (item) => item.status === "Alpha",
   ).length;
 
   const totalAttendance = attendance.length;
@@ -831,12 +1404,17 @@ export default function Dashboard() {
     );
   }
 
-  if (!auth.session || !profile) {
+  // Setelah logout, jangan tampilkan halaman perantara.
+  // Arahkan langsung ke halaman login begitu session tidak tersedia.
+  if (!auth.session) {
+    return <Redirect href="/login" />;
+  }
+
+  // Halaman fallback ini hanya untuk session aktif yang profilnya tidak ada.
+  if (!profile) {
     return (
       <View style={styles.center}>
-        <Text style={styles.emptyText}>
-          Profil mahasiswa tidak ditemukan.
-        </Text>
+        <Text style={styles.emptyText}>Profil mahasiswa tidak ditemukan.</Text>
         <Pressable
           onPress={() => router.replace("/login")}
           style={styles.primaryButton}
@@ -887,7 +1465,9 @@ export default function Dashboard() {
                 {notifications.some((item) => !item.read) && (
                   <View style={styles.notificationBadge}>
                     <Text style={styles.notificationBadgeText}>
-                      {notifications.filter((item) => !item.read).length > 9 ? "9+" : notifications.filter((item) => !item.read).length}
+                      {notifications.filter((item) => !item.read).length > 9
+                        ? "9+"
+                        : notifications.filter((item) => !item.read).length}
                     </Text>
                   </View>
                 )}
@@ -942,9 +1522,7 @@ export default function Dashboard() {
             <View style={styles.notificationDrawer}>
               <View style={styles.notificationHeader}>
                 <View>
-                  <Text style={styles.notificationTitle}>
-                    Pemberitahuan
-                  </Text>
+                  <Text style={styles.notificationTitle}>Pemberitahuan</Text>
                   <Text style={styles.notificationSubtitle}>
                     Informasi aktivitas akun Anda
                   </Text>
@@ -961,25 +1539,63 @@ export default function Dashboard() {
               <View style={styles.notificationToolbar}>
                 <View style={styles.notificationTabs}>
                   <Pressable
-                    style={[styles.notificationTab, notificationFilter === "all" && styles.notificationTabActive]}
-                    onPress={() => { setNotificationFilter("all"); setShowAllNotifications(false); }}
+                    style={[
+                      styles.notificationTab,
+                      notificationFilter === "all" &&
+                        styles.notificationTabActive,
+                    ]}
+                    onPress={() => {
+                      setNotificationFilter("all");
+                      setShowAllNotifications(false);
+                    }}
                   >
-                    <Text style={[styles.notificationTabText, notificationFilter === "all" && styles.notificationTabTextActive]}>Semua ({notifications.length})</Text>
+                    <Text
+                      style={[
+                        styles.notificationTabText,
+                        notificationFilter === "all" &&
+                          styles.notificationTabTextActive,
+                      ]}
+                    >
+                      Semua ({notifications.length})
+                    </Text>
                   </Pressable>
                   <Pressable
-                    style={[styles.notificationTab, notificationFilter === "unread" && styles.notificationTabActive]}
-                    onPress={() => { setNotificationFilter("unread"); setShowAllNotifications(false); }}
+                    style={[
+                      styles.notificationTab,
+                      notificationFilter === "unread" &&
+                        styles.notificationTabActive,
+                    ]}
+                    onPress={() => {
+                      setNotificationFilter("unread");
+                      setShowAllNotifications(false);
+                    }}
                   >
-                    <Text style={[styles.notificationTabText, notificationFilter === "unread" && styles.notificationTabTextActive]}>Belum dibaca ({notifications.filter((item) => !item.read).length})</Text>
+                    <Text
+                      style={[
+                        styles.notificationTabText,
+                        notificationFilter === "unread" &&
+                          styles.notificationTabTextActive,
+                      ]}
+                    >
+                      Belum dibaca (
+                      {notifications.filter((item) => !item.read).length})
+                    </Text>
                   </Pressable>
                 </View>
                 <Pressable
-                  style={[styles.markAllButton, notifications.every((item) => item.read) && styles.markAllButtonDisabled]}
+                  style={[
+                    styles.markAllButton,
+                    notifications.every((item) => item.read) &&
+                      styles.markAllButtonDisabled,
+                  ]}
                   disabled={notifications.every((item) => item.read)}
                   onPress={async () => {
-                    const currentUserId = auth?.session?.user?.id ?? auth?.user?.id;
+                    const currentUserId =
+                      auth?.session?.user?.id ?? auth?.user?.id;
                     if (!currentUserId) return;
-                    const unreadIds = notifications.filter((item) => !item.read).map((item) => item.id);
+                    const unreadIds = notifications
+                      .filter((item) => !item.read)
+                      .map((item) => item.id);
                     if (unreadIds.length === 0) return;
                     const { data, error } = await supabase
                       .from("notifications")
@@ -989,47 +1605,101 @@ export default function Dashboard() {
                       .eq("is_read", false)
                       .select("id");
                     if (error) {
-                      console.error("Gagal menandai semua notifikasi mahasiswa:", error);
-                      Alert.alert("Gagal", error.message || "Notifikasi belum berhasil ditandai dibaca.");
+                      console.error(
+                        "Gagal menandai semua notifikasi mahasiswa:",
+                        error,
+                      );
+                      Alert.alert(
+                        "Gagal",
+                        error.message ||
+                          "Notifikasi belum berhasil ditandai dibaca.",
+                      );
                       return;
                     }
-                    const updatedIds = new Set((data ?? []).map((item: { id: string }) => item.id));
+                    const updatedIds = new Set(
+                      (data ?? []).map((item: { id: string }) => item.id),
+                    );
                     if (updatedIds.size !== unreadIds.length) {
-                      Alert.alert("Belum semua diperbarui", "Sebagian notifikasi tidak berubah. Periksa policy UPDATE pada tabel notifications di Supabase.");
+                      Alert.alert(
+                        "Belum semua diperbarui",
+                        "Sebagian notifikasi tidak berubah. Periksa policy UPDATE pada tabel notifications di Supabase.",
+                      );
                     }
-                    setNotifications((current) => current.map((item) =>
-                      updatedIds.has(item.id) ? { ...item, read: true } : item
-                    ));
+                    setNotifications((current) =>
+                      current.map((item) =>
+                        updatedIds.has(item.id)
+                          ? { ...item, read: true }
+                          : item,
+                      ),
+                    );
                   }}
                 >
                   <Text style={styles.markAllText}>Tandai semua dibaca</Text>
                 </Pressable>
               </View>
 
-              <ScrollView style={styles.notificationList} showsVerticalScrollIndicator={false}>
+              <ScrollView
+                style={styles.notificationList}
+                showsVerticalScrollIndicator={false}
+              >
                 {visibleNotifications.length === 0 ? (
-                  <Text style={styles.notificationEmpty}>{notificationFilter === "unread" ? "Tidak ada pemberitahuan yang belum dibaca." : "Belum ada pemberitahuan."}</Text>
+                  <Text style={styles.notificationEmpty}>
+                    {notificationFilter === "unread"
+                      ? "Tidak ada pemberitahuan yang belum dibaca."
+                      : "Belum ada pemberitahuan."}
+                  </Text>
                 ) : (
                   visibleNotifications.map((notification) => (
                     <Pressable
                       key={notification.id}
-                      onPress={() => { if (!notification.read) void markNotificationAsRead(notification.id); }}
+                      onPress={() => {
+                        if (!notification.read)
+                          void markNotificationAsRead(notification.id);
+                      }}
                       disabled={markingNotificationId === notification.id}
-                      style={[styles.notificationItem, notification.read && styles.notificationItemRead]}
+                      style={[
+                        styles.notificationItem,
+                        notification.read && styles.notificationItemRead,
+                      ]}
                       accessibilityRole="button"
                       accessibilityLabel={`${notification.title}, ${notification.read ? "sudah dibaca" : "belum dibaca"}. Tekan untuk menandai dibaca.`}
                     >
-                      <View style={[styles.notificationDot, { backgroundColor: notification.read ? C.border : notification.color }]} />
+                      <View
+                        style={[
+                          styles.notificationDot,
+                          {
+                            backgroundColor: notification.read
+                              ? C.border
+                              : notification.color,
+                          },
+                        ]}
+                      />
                       <View style={styles.notificationItemBody}>
                         <View style={styles.notificationItemTitleRow}>
-                          <Text style={styles.notificationItemTitle}>{notification.title}</Text>
-                          <Text style={[styles.notificationReadLabel, notification.read && styles.notificationReadLabelDone]}>
-                            {markingNotificationId === notification.id ? "Menyimpan..." : notification.read ? "Dibaca" : "Baru · Tandai dibaca"}
+                          <Text style={styles.notificationItemTitle}>
+                            {notification.title}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.notificationReadLabel,
+                              notification.read &&
+                                styles.notificationReadLabelDone,
+                            ]}
+                          >
+                            {markingNotificationId === notification.id
+                              ? "Menyimpan..."
+                              : notification.read
+                                ? "Dibaca"
+                                : "Baru · Tandai dibaca"}
                           </Text>
                         </View>
-                        <Text style={styles.notificationMessage}>{notification.message}</Text>
+                        <Text style={styles.notificationMessage}>
+                          {notification.message}
+                        </Text>
                         <Text style={styles.notificationTime}>
-                          {new Date(notification.createdAt).toLocaleString("id-ID")}
+                          {new Date(notification.createdAt).toLocaleString(
+                            "id-ID",
+                          )}
                         </Text>
                       </View>
                     </Pressable>
@@ -1038,14 +1708,21 @@ export default function Dashboard() {
                 {filteredNotifications.length > 10 && (
                   <Pressable
                     style={styles.showAllButton}
-                    onPress={() => setShowAllNotifications((current) => !current)}
+                    onPress={() =>
+                      setShowAllNotifications((current) => !current)
+                    }
                   >
                     <Text style={styles.showAllButtonText}>
-                      {showAllNotifications ? "Tampilkan lebih sedikit" : `Lihat semua notifikasi ({filteredNotifications.length})`}
+                      {showAllNotifications
+                        ? "Tampilkan lebih sedikit"
+                        : `Lihat semua notifikasi ({filteredNotifications.length})`}
                     </Text>
                   </Pressable>
                 )}
-                <Text style={styles.notificationFootnote}>Notifikasi tersimpan di akun Anda dan diperbarui realtime saat aplikasi terbuka.</Text>
+                <Text style={styles.notificationFootnote}>
+                  Notifikasi tersimpan di akun Anda dan diperbarui realtime saat
+                  aplikasi terbuka.
+                </Text>
               </ScrollView>
             </View>
           </View>
@@ -1060,10 +1737,7 @@ export default function Dashboard() {
           onRequestClose={closeMenu}
         >
           <View style={styles.sidebarOverlay}>
-            <Pressable
-              style={styles.sidebarBackdrop}
-              onPress={closeMenu}
-            />
+            <Pressable style={styles.sidebarBackdrop} onPress={closeMenu} />
 
             <Animated.View
               style={[
@@ -1081,47 +1755,32 @@ export default function Dashboard() {
                   </View>
 
                   <View>
-                    <Text style={styles.sidebarBrandName}>
-                      AttendUMM
-                    </Text>
+                    <Text style={styles.sidebarBrandName}>AttendUMM</Text>
                     <Text style={styles.sidebarBrandCaption}>
                       STUDENT PORTAL
                     </Text>
                   </View>
                 </View>
 
-                <Pressable
-                  onPress={closeMenu}
-                  style={styles.sidebarClose}
-                >
+                <Pressable onPress={closeMenu} style={styles.sidebarClose}>
                   <Text style={styles.sidebarCloseText}>×</Text>
                 </Pressable>
               </View>
 
               <View style={styles.sidebarUser}>
-                <Text style={styles.sidebarUserLabel}>
-                  MAHASISWA
-                </Text>
-                <Text style={styles.sidebarUserName}>
-                  {profile.nama}
-                </Text>
-                <Text style={styles.sidebarUserNim}>
-                  {profile.nim || "-"}
-                </Text>
+                <Text style={styles.sidebarUserLabel}>MAHASISWA</Text>
+                <Text style={styles.sidebarUserName}>{profile.nama}</Text>
+                <Text style={styles.sidebarUserNim}>{profile.nim || "-"}</Text>
               </View>
 
-              <Text style={styles.sidebarSectionTitle}>
-                MENU NAVIGASI
-              </Text>
+              <Text style={styles.sidebarSectionTitle}>MENU NAVIGASI</Text>
 
               <Pressable
                 style={[styles.sidebarItem, styles.sidebarItemActive]}
                 onPress={closeMenu}
               >
                 <Text style={styles.sidebarItemIcon}>⌂</Text>
-                <Text style={styles.sidebarItemTextActive}>
-                  Dashboard
-                </Text>
+                <Text style={styles.sidebarItemTextActive}>Dashboard</Text>
                 <View style={styles.sidebarActiveIndicator} />
               </Pressable>
 
@@ -1130,9 +1789,7 @@ export default function Dashboard() {
                 onPress={() => navigate("/riwayat")}
               >
                 <Text style={styles.sidebarItemIcon}>▤</Text>
-                <Text style={styles.sidebarItemText}>
-                  Riwayat Presensi
-                </Text>
+                <Text style={styles.sidebarItemText}>Riwayat Presensi</Text>
               </Pressable>
 
               <Pressable
@@ -1140,27 +1797,18 @@ export default function Dashboard() {
                 onPress={() => navigate("/profil")}
               >
                 <Text style={styles.sidebarItemIcon}>◉</Text>
-                <Text style={styles.sidebarItemText}>
-                  Profil Saya
-                </Text>
+                <Text style={styles.sidebarItemText}>Profil Saya</Text>
               </Pressable>
 
               <View style={styles.sidebarBottom}>
                 <View style={styles.sidebarDivider} />
 
-                <Pressable
-                  style={styles.sidebarLogout}
-                  onPress={handleLogout}
-                >
+                <Pressable style={styles.sidebarLogout} onPress={handleLogout}>
                   <Text style={styles.sidebarLogoutIcon}>↪</Text>
-                  <Text style={styles.sidebarLogoutText}>
-                    Keluar dari akun
-                  </Text>
+                  <Text style={styles.sidebarLogoutText}>Keluar dari akun</Text>
                 </Pressable>
 
-                <Text style={styles.sidebarCopyright}>
-                  © 2026 AttendUMM
-                </Text>
+                <Text style={styles.sidebarCopyright}>© 2026 AttendUMM</Text>
               </View>
             </Animated.View>
           </View>
@@ -1179,13 +1827,29 @@ export default function Dashboard() {
           </View>
 
           <View style={styles.profileInfo}>
-            <Text style={styles.profileLabel}>
-              INFORMASI MAHASISWA
-            </Text>
+            <Text style={styles.profileLabel}>INFORMASI MAHASISWA</Text>
             <Text style={styles.profileName}>{profile.nama}</Text>
-            <Text style={styles.profileDetail}>
-              NIM: {profile.nim || "-"}
-            </Text>
+            <Text style={styles.profileDetail}>NIM: {profile.nim || "-"}</Text>
+            <Pressable
+              onPress={handleReadClipboard}
+              style={{
+                backgroundColor: C.soft,
+                padding: 10,
+                borderRadius: 8,
+                marginTop: 8,
+                alignSelf: "flex-start",
+              }}
+            >
+              <Text style={{ color: C.maroon, fontWeight: "600" }}>
+                Ambil NIM dari Clipboard
+              </Text>
+            </Pressable>
+
+            {nimClipboard !== "" && (
+              <Text style={styles.profileDetail}>
+                Hasil Clipboard: {nimClipboard}
+              </Text>
+            )}
             <Text style={styles.profileDetail}>
               Program Studi: {profile.prodi || "-"}
             </Text>
@@ -1222,9 +1886,7 @@ export default function Dashboard() {
         <View style={styles.percentageCard}>
           <View style={styles.percentageHeader}>
             <View>
-              <Text style={styles.percentageTitle}>
-                Persentase Kehadiran
-              </Text>
+              <Text style={styles.percentageTitle}>Persentase Kehadiran</Text>
               <Text style={styles.percentageSubtitle}>
                 Total catatan presensi
               </Text>
@@ -1233,12 +1895,7 @@ export default function Dashboard() {
           </View>
 
           <View style={styles.progressBackground}>
-            <View
-              style={[
-                styles.progressFill,
-                { width: `${percentage}%` },
-              ]}
-            />
+            <View style={[styles.progressFill, { width: `${percentage}%` }]} />
           </View>
         </View>
 
@@ -1246,9 +1903,7 @@ export default function Dashboard() {
         <View style={styles.card}>
           <View style={styles.sectionHeading}>
             <View style={styles.sectionMark} />
-            <Text style={styles.sectionTitle}>
-              Presensi Perkuliahan
-            </Text>
+            <Text style={styles.sectionTitle}>Presensi Perkuliahan</Text>
           </View>
 
           <Text style={styles.cardDescription}>
@@ -1271,17 +1926,11 @@ export default function Dashboard() {
               return (
                 <Pressable
                   key={day}
-                  style={[
-                    styles.dayButton,
-                    active && styles.selectedDayButton,
-                  ]}
+                  style={[styles.dayButton, active && styles.selectedDayButton]}
                   onPress={() => handleDaySelect(day)}
                 >
                   <Text
-                    style={[
-                      styles.dayText,
-                      active && styles.selectedDayText,
-                    ]}
+                    style={[styles.dayText, active && styles.selectedDayText]}
                   >
                     {day.substring(0, 3)}
                   </Text>
@@ -1308,9 +1957,7 @@ export default function Dashboard() {
           {coursesByDay.length === 0 ? (
             <View style={styles.emptySchedule}>
               <Text style={styles.emptyScheduleIcon}>▤</Text>
-              <Text style={styles.emptyScheduleTitle}>
-                Tidak Ada Jadwal
-              </Text>
+              <Text style={styles.emptyScheduleTitle}>Tidak Ada Jadwal</Text>
               <Text style={styles.emptyScheduleText}>
                 Tidak ada mata kuliah yang terdaftar pada hari ini.
               </Text>
@@ -1322,60 +1969,151 @@ export default function Dashboard() {
               const timeStatus = getCourseTimeStatus(course);
               const attendanceStatus = getCourseAttendance(course.name);
 
+              const displayStatus =
+                attendanceStatus ??
+                (isToday
+                  ? timeStatus === "Selesai"
+                    ? "Alpha"
+                    : timeStatus
+                  : "Jadwal");
+
               return (
-                <Pressable
+                <View
                   key={course.id}
-                  onPress={() => handleCourseSelect(course)}
                   style={[
                     styles.courseCard,
                     selected && styles.selectedCourseCard,
                   ]}
                 >
-                  <View style={styles.courseTopRow}>
-                    <View style={styles.courseNameContainer}>
-                      <Text
+                  <Pressable onPress={() => handleCourseSelect(course)}>
+                    <View style={styles.courseTopRow}>
+                      <View style={styles.courseNameContainer}>
+                        <Text
+                          style={[
+                            styles.courseName,
+                            selected && styles.selectedCourseName,
+                          ]}
+                        >
+                          {course.name}
+                        </Text>
+                        <Text style={styles.courseTime}>{course.time}</Text>
+                      </View>
+
+                      <View
                         style={[
-                          styles.courseName,
-                          selected && styles.selectedCourseName,
+                          styles.statusBadge,
+                          displayStatus === "Hadir" && styles.presentBadge,
+                          displayStatus === "Izin" && styles.permitBadge,
+                          displayStatus === "Alpha" && styles.alphaBadge,
+                          displayStatus === "Menunggu" && styles.pendingBadge,
+                          displayStatus === "Ditolak" && styles.rejectedBadge,
+                          !displayStatus && styles.notTodayBadge,
                         ]}
                       >
-                        {course.name}
-                      </Text>
-                      <Text style={styles.courseTime}>
-                        {course.time}
-                      </Text>
+                        <Text style={styles.statusBadgeText}>
+                          {displayStatus}
+                        </Text>
+                      </View>
                     </View>
 
+                    <View style={styles.courseInfoRow}>
+                      <Text style={styles.courseInfo}>
+                        Kelas {course.className}
+                      </Text>
+                      <Text style={styles.courseInfo}>{course.room}</Text>
+                    </View>
+
+                    {selected && (
+                      <Text style={styles.selectedIndicator}>
+                        MATA KULIAH DIPILIH
+                      </Text>
+                    )}
+                  </Pressable>
+                  {String(course.id) !== "TEST-NOTIFICATION" && (
                     <View
-                      style={[
-                        styles.statusBadge,
-                        attendanceStatus === "Hadir" && styles.presentBadge,
-                        attendanceStatus === "Izin" && styles.permitBadge,
-                        attendanceStatus === "Alpha" && styles.alphaBadge,
-                        attendanceStatus === "Menunggu" && styles.pendingBadge,
-                        attendanceStatus === "Ditolak" && styles.rejectedBadge,
-                        !attendanceStatus && styles.notTodayBadge,
-                      ]}
+                      style={{ flexDirection: "row", gap: 8, marginTop: 12 }}
                     >
-                      <Text style={styles.statusBadgeText}>
-                        {attendanceStatus || (isToday ? timeStatus : "Jadwal")}
-                      </Text>
+                      <Pressable
+                        onPress={() => void toggleCourseReminder(course)}
+                        disabled={
+                          !!reminderIds[String(course.id)] ||
+                          reminderLoading === String(course.id)
+                        }
+                        style={{
+                          flex: 1,
+                          paddingVertical: 10,
+                          paddingHorizontal: 10,
+                          borderRadius: 10,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          backgroundColor: C.soft,
+                          borderWidth: 1,
+                          borderColor: C.border,
+                          opacity:
+                            reminderIds[String(course.id)] ||
+                            reminderLoading === String(course.id)
+                              ? 0.5
+                              : 1,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: C.maroon,
+                            fontWeight: "700",
+                            textAlign: "center",
+                          }}
+                        >
+                          {reminderLoading === String(course.id)
+                            ? "Memproses..."
+                            : reminderIds[String(course.id)]
+                              ? "Pengingat Aktif"
+                              : "Aktifkan Pengingat"}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => void cancelCourseReminder(course)}
+                        disabled={
+                          !reminderIds[String(course.id)] ||
+                          reminderLoading === String(course.id)
+                        }
+                        style={{
+                          flex: 1,
+                          paddingVertical: 10,
+                          paddingHorizontal: 10,
+                          borderRadius: 10,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          backgroundColor: reminderIds[String(course.id)]
+                            ? C.greenBg
+                            : C.soft,
+                          borderWidth: 1,
+                          borderColor: reminderIds[String(course.id)]
+                            ? C.green
+                            : C.border,
+                          opacity:
+                            !reminderIds[String(course.id)] ||
+                            reminderLoading === String(course.id)
+                              ? 0.5
+                              : 1,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: reminderIds[String(course.id)]
+                              ? C.green
+                              : C.muted,
+                            fontWeight: "700",
+                            textAlign: "center",
+                          }}
+                        >
+                          {reminderLoading === String(course.id)
+                            ? "Memproses..."
+                            : "Cancel Pengingat"}
+                        </Text>
+                      </Pressable>
                     </View>
-                  </View>
-
-                  <View style={styles.courseInfoRow}>
-                    <Text style={styles.courseInfo}>
-                      Kelas {course.className}
-                    </Text>
-                    <Text style={styles.courseInfo}>{course.room}</Text>
-                  </View>
-
-                  {selected && (
-                    <Text style={styles.selectedIndicator}>
-                      MATA KULIAH DIPILIH
-                    </Text>
                   )}
-                </Pressable>
+                </View>
               );
             })
           )}
@@ -1383,18 +2121,280 @@ export default function Dashboard() {
           {/* SELECTED COURSE */}
           {selectedCourse && (
             <View style={styles.actionBox}>
-              <Text style={styles.actionEyebrow}>
-                DETAIL PERKULIAHAN
-              </Text>
-              <Text style={styles.actionTitle}>
-                {selectedCourse.name}
-              </Text>
+              <Text style={styles.actionEyebrow}>DETAIL PERKULIAHAN</Text>
+              <Text style={styles.actionTitle}>{selectedCourse.name}</Text>
               <Text style={styles.actionSubtitle}>
                 {selectedCourse.time} · Kelas {selectedCourse.className} ·{" "}
                 {selectedCourse.room}
               </Text>
 
-              {getCourseAttendance(selectedCourse.name) ? (
+              {selectedCourse.id === "TEST-NOTIFICATION" ? (
+                <>
+                  <Pressable
+                    style={[
+                      styles.primaryButton,
+                      submitting && styles.disabledButton,
+                    ]}
+                    onPress={handleAttendance}
+                    disabled={submitting}
+                  >
+                    <Text style={styles.buttonText}>
+                      {submitting
+                        ? "MENGIRIM NOTIFIKASI..."
+                        : "TES NOTIFIKASI LANGSUNG"}
+                    </Text>
+                  </Pressable>
+
+                  <Text
+                    style={{
+                      color: C.text,
+                      fontWeight: "700",
+                      marginTop: 18,
+                      marginBottom: 8,
+                    }}
+                  >
+                    TES NOTIFIKASI SETIAP 5 DETIK
+                  </Text>
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    <Pressable
+                      onPress={() => void scheduleTestDelay()}
+                      disabled={!!testDelayId || !!testScheduleLoading}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 11,
+                        borderRadius: 10,
+                        alignItems: "center",
+                        backgroundColor: C.soft,
+                        borderWidth: 1,
+                        borderColor: C.border,
+                        opacity: testDelayId || testScheduleLoading ? 0.5 : 1,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: C.maroon,
+                          fontWeight: "700",
+                          textAlign: "center",
+                        }}
+                      >
+                        {testScheduleLoading === "delay"
+                          ? "Memproses..."
+                          : testDelayId
+                            ? "Aktif 5 Detik"
+                            : "Aktifkan 5 Detik"}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void cancelTestDelay()}
+                      disabled={!testDelayId || !!testScheduleLoading}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 11,
+                        borderRadius: 10,
+                        alignItems: "center",
+                        backgroundColor: testDelayId ? C.greenBg : C.soft,
+                        borderWidth: 1,
+                        borderColor: testDelayId ? C.green : C.border,
+                        opacity: !testDelayId || testScheduleLoading ? 0.5 : 1,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: testDelayId ? C.green : C.muted,
+                          fontWeight: "700",
+                          textAlign: "center",
+                        }}
+                      >
+                        {testScheduleLoading === "cancel-delay"
+                          ? "Memproses..."
+                          : "Cancel 5 Detik"}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  <Text
+                    style={{
+                      color: C.text,
+                      fontWeight: "700",
+                      marginTop: 18,
+                      marginBottom: 8,
+                    }}
+                  >
+                    TES NOTIFIKASI PUKUL 12.00
+                  </Text>
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    <Pressable
+                      onPress={() => void scheduleTestNoon()}
+                      disabled={!!testNoonId || !!testScheduleLoading}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 11,
+                        borderRadius: 10,
+                        alignItems: "center",
+                        backgroundColor: C.soft,
+                        borderWidth: 1,
+                        borderColor: C.border,
+                        opacity: testNoonId || testScheduleLoading ? 0.5 : 1,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: C.maroon,
+                          fontWeight: "700",
+                          textAlign: "center",
+                        }}
+                      >
+                        {testScheduleLoading === "noon"
+                          ? "Memproses..."
+                          : testNoonId
+                            ? "Aktif 12.00"
+                            : "Aktifkan 12.00"}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void cancelTestNoon()}
+                      disabled={!testNoonId || !!testScheduleLoading}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 11,
+                        borderRadius: 10,
+                        alignItems: "center",
+                        backgroundColor: testNoonId ? C.greenBg : C.soft,
+                        borderWidth: 1,
+                        borderColor: testNoonId ? C.green : C.border,
+                        opacity: !testNoonId || testScheduleLoading ? 0.5 : 1,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: testNoonId ? C.green : C.muted,
+                          fontWeight: "700",
+                          textAlign: "center",
+                        }}
+                      >
+                        {testScheduleLoading === "cancel-noon"
+                          ? "Memproses..."
+                          : "Cancel 12.00"}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {/* REMOTE PUSH TOKEN REGISTRATION */}
+                  <Text
+                    style={{
+                      color: C.text,
+                      fontWeight: "700",
+                      marginTop: 22,
+                      marginBottom: 8,
+                    }}
+                  >
+                    REMOTE PUSH NOTIFICATION
+                  </Text>
+                  <View
+                    style={{
+                      backgroundColor: C.softCream,
+                      borderWidth: 1,
+                      borderColor: C.border,
+                      borderRadius: 12,
+                      padding: 12,
+                      gap: 10,
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <Text style={{ color: C.text, fontWeight: "600" }}>
+                        Status Token
+                      </Text>
+                      <View
+                        style={{
+                          backgroundColor: expoPushToken
+                            ? C.greenBg
+                            : C.yellowBg,
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 20,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: expoPushToken ? C.green : C.yellow,
+                            fontSize: 11,
+                            fontWeight: "700",
+                          }}
+                        >
+                          {expoPushToken ? "Terdaftar" : "Belum terdaftar"}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={{ color: C.muted, fontSize: 12 }}>
+                      Expo Push Token perangkat ini
+                    </Text>
+                    <View
+                      style={{
+                        backgroundColor: C.white,
+                        borderWidth: 1,
+                        borderColor: C.border,
+                        borderRadius: 8,
+                        padding: 10,
+                      }}
+                    >
+                      <Text
+                        selectable
+                        style={{ color: C.text, fontSize: 11, lineHeight: 17 }}
+                      >
+                        {expoPushToken ??
+                          "Token belum tersedia. Daftarkan perangkat terlebih dahulu."}
+                      </Text>
+                    </View>
+                    {pushTokenError ? (
+                      <Text style={{ color: C.red, fontSize: 11 }}>
+                        {pushTokenError}
+                      </Text>
+                    ) : null}
+                    <Pressable
+                      onPress={() => void handleRegisterPushToken()}
+                      disabled={pushTokenLoading}
+                      style={{
+                        paddingVertical: 11,
+                        borderRadius: 10,
+                        alignItems: "center",
+                        backgroundColor: C.maroon,
+                        opacity: pushTokenLoading ? 0.6 : 1,
+                      }}
+                    >
+                      <Text style={{ color: C.white, fontWeight: "700" }}>
+                        {pushTokenLoading
+                          ? "Mendaftarkan..."
+                          : expoPushToken
+                            ? "Perbarui / Daftarkan Token"
+                            : "Daftarkan Push Token"}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void handleCopyPushToken()}
+                      disabled={!expoPushToken}
+                      style={{
+                        paddingVertical: 11,
+                        borderRadius: 10,
+                        alignItems: "center",
+                        backgroundColor: C.soft,
+                        borderWidth: 1,
+                        borderColor: C.border,
+                        opacity: expoPushToken ? 1 : 0.5,
+                      }}
+                    >
+                      <Text style={{ color: C.maroon, fontWeight: "700" }}>
+                        Salin Token
+                      </Text>
+                    </Pressable>
+                  </View>
+                </>
+              ) : getCourseAttendance(selectedCourse.name) ? (
                 <View style={styles.alreadyStatusBox}>
                   <Text style={styles.alreadyStatusText}>
                     Status: {getCourseAttendance(selectedCourse.name)}
@@ -1428,95 +2428,14 @@ export default function Dashboard() {
                   ) : (
                     <View style={styles.infoBox}>
                       <Text style={styles.infoText}>
-                        {getCourseTimeStatus(selectedCourse) ===
-                        "Belum dimulai"
+                        {getCourseTimeStatus(selectedCourse) === "Belum dimulai"
                           ? "Presensi belum dibuka. Tunggu sampai jam perkuliahan dimulai."
                           : "Waktu presensi sudah berakhir."}
                       </Text>
                     </View>
                   )}
-
-                  <Pressable
-                    style={styles.leaveButton}
-                    onPress={() => {
-                      setShowLeaveForm(!showLeaveForm);
-                      setLeaveReason("");
-                    }}
-                  >
-                    <Text style={styles.leaveButtonText}>
-                      {showLeaveForm
-                        ? "TUTUP FORM IZIN"
-                        : "AJUKAN SAKIT / IZIN"}
-                    </Text>
-                  </Pressable>
                 </>
               )}
-
-              {showLeaveForm &&
-                !getCourseAttendance(selectedCourse.name) && (
-                  <View style={styles.leaveForm}>
-                    <Text style={styles.formTitle}>
-                      Pengajuan Sakit / Izin
-                    </Text>
-
-                    <Text style={styles.label}>Jenis Pengajuan</Text>
-
-                    <View style={styles.leaveTypeContainer}>
-                      {(["Sakit", "Izin"] as const).map((type) => (
-                        <Pressable
-                          key={type}
-                          style={[
-                            styles.leaveTypeButton,
-                            leaveType === type && styles.selectedLeaveType,
-                          ]}
-                          onPress={() => setLeaveType(type)}
-                        >
-                          <Text
-                            style={[
-                              styles.leaveTypeText,
-                              leaveType === type &&
-                                styles.selectedLeaveTypeText,
-                            ]}
-                          >
-                            {type}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </View>
-
-                    <Text style={styles.label}>Keterangan</Text>
-
-                    <TextInput
-                      style={styles.reasonInput}
-                      placeholder="Tuliskan alasan sakit atau izin..."
-                      placeholderTextColor={C.muted}
-                      multiline
-                      textAlignVertical="top"
-                      value={leaveReason}
-                      onChangeText={setLeaveReason}
-                    />
-
-                    <Text style={styles.formNote}>
-                      Pengajuan akan diperiksa oleh admin. Status kehadiran
-                      belum berubah menjadi Izin sebelum disetujui.
-                    </Text>
-
-                    <Pressable
-                      style={[
-                        styles.primaryButton,
-                        leaveSubmitting && styles.disabledButton,
-                      ]}
-                      onPress={handleLeaveRequest}
-                      disabled={leaveSubmitting}
-                    >
-                      <Text style={styles.buttonText}>
-                        {leaveSubmitting
-                          ? "MENGIRIM..."
-                          : "KIRIM PENGAJUAN"}
-                      </Text>
-                    </Pressable>
-                  </View>
-                )}
             </View>
           )}
         </View>
@@ -1529,16 +2448,12 @@ export default function Dashboard() {
           </View>
 
           {attendance.length === 0 ? (
-            <Text style={styles.emptyText}>
-              Belum ada riwayat presensi.
-            </Text>
+            <Text style={styles.emptyText}>Belum ada riwayat presensi.</Text>
           ) : (
             attendance.map((item) => (
               <View key={item.id} style={styles.historyRow}>
                 <View style={styles.historyInfo}>
-                  <Text style={styles.historySubject}>
-                    {item.mata_kuliah}
-                  </Text>
+                  <Text style={styles.historySubject}>{item.mata_kuliah}</Text>
                   <Text style={styles.historyDate}>
                     {new Date(item.created_at).toLocaleString("id-ID")}
                   </Text>
@@ -1573,9 +2488,7 @@ export default function Dashboard() {
         <View style={styles.card}>
           <View style={styles.sectionHeading}>
             <View style={styles.sectionMark} />
-            <Text style={styles.sectionTitle}>
-              Pengajuan Sakit / Izin
-            </Text>
+            <Text style={styles.sectionTitle}>Pengajuan Sakit / Izin</Text>
           </View>
 
           <Text style={styles.cardDescription}>
@@ -1587,16 +2500,15 @@ export default function Dashboard() {
             style={styles.primaryButton}
             onPress={() => router.push("/surat")}
           >
-            <Text style={styles.buttonText}>
-              + UNGGAH SURAT IZIN / SAKIT
-            </Text>
+            <Text style={styles.buttonText}>+ UNGGAH SURAT IZIN / SAKIT</Text>
           </Pressable>
 
           {leaveRequests.length === 0 ? (
             <View style={styles.leaveEmptyState}>
               <Text style={styles.leaveEmptyTitle}>Belum ada pengajuan</Text>
               <Text style={styles.leaveEmptyDescription}>
-                Pengajuan sakit atau izin yang kamu kirim akan tampil di sini beserta statusnya.
+                Pengajuan sakit atau izin yang kamu kirim akan tampil di sini
+                beserta statusnya.
               </Text>
             </View>
           ) : (
@@ -1606,7 +2518,8 @@ export default function Dashboard() {
                 <View key={item.id} style={styles.leaveHistoryCard}>
                   <View style={styles.leaveHistoryMain}>
                     <Text style={styles.historySubject}>
-                      {item.mata_kuliah || "Mata kuliah"} · {item.jenis_izin || "Pengajuan"}
+                      {item.mata_kuliah || "Mata kuliah"} ·{" "}
+                      {item.jenis_izin || "Pengajuan"}
                     </Text>
                     <Text style={styles.historyDate}>
                       {item.alasan || "Tidak ada keterangan"}
@@ -1615,18 +2528,23 @@ export default function Dashboard() {
                       Tanggal pengajuan: {item.tanggal || "-"}
                     </Text>
                   </View>
-                  <View style={[
-                    styles.leaveStatusBadge,
-                    status === "Disetujui" && styles.leaveStatusApproved,
-                    status === "Menunggu" && styles.leaveStatusPending,
-                    status === "Ditolak" && styles.leaveStatusRejected,
-                  ]}>
-                    <Text style={[
-                      styles.leaveStatusText,
-                      status === "Disetujui" && styles.leaveStatusTextApproved,
-                      status === "Menunggu" && styles.leaveStatusTextPending,
-                      status === "Ditolak" && styles.leaveStatusTextRejected,
-                    ]}>
+                  <View
+                    style={[
+                      styles.leaveStatusBadge,
+                      status === "Disetujui" && styles.leaveStatusApproved,
+                      status === "Menunggu" && styles.leaveStatusPending,
+                      status === "Ditolak" && styles.leaveStatusRejected,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.leaveStatusText,
+                        status === "Disetujui" &&
+                          styles.leaveStatusTextApproved,
+                        status === "Menunggu" && styles.leaveStatusTextPending,
+                        status === "Ditolak" && styles.leaveStatusTextRejected,
+                      ]}
+                    >
                       {status === "Menunggu" ? "Menunggu" : status}
                     </Text>
                   </View>
@@ -1646,9 +2564,7 @@ export default function Dashboard() {
                 </View>
                 <View>
                   <Text style={styles.footerBrand}>AttendUMM</Text>
-                  <Text style={styles.footerDescription}>
-                    Student Portal
-                  </Text>
+                  <Text style={styles.footerDescription}>Student Portal</Text>
                 </View>
               </View>
 
@@ -1682,19 +2598,15 @@ export default function Dashboard() {
               <Text style={styles.logoutModalIcon}>↪</Text>
             </View>
 
-            <Text style={styles.logoutModalTitle}>
-              Keluar dari AttendUMM?
-            </Text>
+            <Text style={styles.logoutModalTitle}>Keluar dari AttendUMM?</Text>
             <Text style={styles.logoutModalDescription}>
-              Apakah Anda yakin ingin mengakhiri sesi akun ini? Anda perlu
-              login kembali untuk mengakses AttendUMM.
+              Apakah Anda yakin ingin mengakhiri sesi akun ini? Anda perlu login
+              kembali untuk mengakses AttendUMM.
             </Text>
 
             {logoutError !== "" && (
               <View style={styles.logoutErrorBox}>
-                <Text style={styles.logoutErrorText}>
-                  {logoutError}
-                </Text>
+                <Text style={styles.logoutErrorText}>{logoutError}</Text>
               </View>
             )}
 
@@ -1725,9 +2637,7 @@ export default function Dashboard() {
                 {logoutLoading ? (
                   <ActivityIndicator color={C.white} size="small" />
                 ) : (
-                  <Text style={styles.confirmLogoutText}>
-                    Ya, Keluar
-                  </Text>
+                  <Text style={styles.confirmLogoutText}>Ya, Keluar</Text>
                 )}
               </Pressable>
             </View>
@@ -1735,7 +2645,16 @@ export default function Dashboard() {
         </View>
       </Modal>
       {toastMessage ? (
-        <Animated.View pointerEvents="none" style={[styles.toastContainer, { opacity: toastOpacity, transform: [{ translateY: toastTranslateY }] }]}>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.toastContainer,
+            {
+              opacity: toastOpacity,
+              transform: [{ translateY: toastTranslateY }],
+            },
+          ]}
+        >
           <View style={styles.toastTopRow}>
             <View style={styles.toastBrandRow}>
               <View style={styles.toastIconWrap}>
@@ -1747,7 +2666,9 @@ export default function Dashboard() {
               <Text style={styles.toastStatusText}>INFO</Text>
             </View>
           </View>
-          <Text style={styles.toastTitle} numberOfLines={2}>{toastTitle}</Text>
+          <Text style={styles.toastTitle} numberOfLines={2}>
+            {toastTitle}
+          </Text>
           <Text style={styles.toastText}>{toastMessage}</Text>
         </Animated.View>
       ) : null}
@@ -3108,7 +4029,12 @@ const styles = StyleSheet.create({
     borderColor: C.border,
   },
   leaveEmptyTitle: { color: C.text, fontSize: 15, fontWeight: "900" },
-  leaveEmptyDescription: { color: C.muted, fontSize: 13, lineHeight: 19, marginTop: 5 },
+  leaveEmptyDescription: {
+    color: C.muted,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 5,
+  },
   leaveStatusBadge: {
     borderRadius: 20,
     paddingHorizontal: 12,
