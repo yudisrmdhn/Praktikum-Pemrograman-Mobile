@@ -13,6 +13,7 @@ import {
   Alert,
   Animated,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -289,15 +290,7 @@ export default function Dashboard() {
   const logoutOpeningRef = useRef(false);
   const logoutOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [clock, setClock] = useState(new Date());
-  const [showNotificationPanel, setShowNotificationPanel] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [notificationFilter, setNotificationFilter] = useState<
-    "all" | "unread"
-  >("all");
-  const [showAllNotifications, setShowAllNotifications] = useState(false);
-  const [markingNotificationId, setMarkingNotificationId] = useState<
-    string | null
-  >(null);
   const initialNotificationToastShown = useRef(false);
   const [toastTitle, setToastTitle] = useState("Pemberitahuan baru");
   const [toastMessage, setToastMessage] = useState("");
@@ -464,52 +457,6 @@ export default function Dashboard() {
     }
   }, [auth?.loading, auth?.session, auth?.role, refreshData]);
 
-  const markNotificationAsRead = async (notificationId: string) => {
-    const currentUserId = auth?.session?.user?.id ?? auth?.user?.id;
-    if (!currentUserId || markingNotificationId) return;
-    setMarkingNotificationId(notificationId);
-    try {
-      const { data, error } = await supabase
-        .from("notifications")
-        .update({ is_read: true })
-        .eq("id", notificationId)
-        .eq("user_id", currentUserId)
-        .eq("is_read", false)
-        .select("id");
-      if (error) throw error;
-      if (!data || data.length === 0) {
-        // Reload the persisted value before reporting a possible RLS issue.
-        const { data: checkData, error: checkError } = await supabase
-          .from("notifications")
-          .select("id, is_read")
-          .eq("id", notificationId)
-          .eq("user_id", currentUserId)
-          .maybeSingle();
-        if (checkError) throw checkError;
-        if (!checkData?.is_read) {
-          throw new Error(
-            "Status baca tidak berubah. Periksa policy UPDATE notifications untuk akun ini.",
-          );
-        }
-      }
-      setNotifications((current) =>
-        current.map((item) =>
-          item.id === notificationId ? { ...item, read: true } : item,
-        ),
-      );
-    } catch (error) {
-      console.error("Gagal menandai notifikasi mahasiswa:", error);
-      Alert.alert(
-        "Gagal",
-        error instanceof Error
-          ? error.message
-          : "Notifikasi belum berhasil ditandai dibaca.",
-      );
-    } finally {
-      setMarkingNotificationId(null);
-    }
-  };
-
   const showNotificationToast = useCallback(
     (title: string, message: string) => {
       setToastTitle(title);
@@ -584,6 +531,7 @@ export default function Dashboard() {
 
   useEffect(() => {
     const userId = auth?.session?.user?.id ?? auth?.user?.id;
+    if (Platform.OS === "web") return;
     if (!userId || auth?.role !== "mahasiswa") {
       pushRegistrationAttempted.current = null;
       void loadRegisteredPushToken();
@@ -597,13 +545,22 @@ export default function Dashboard() {
       if (pushRegistrationAttempted.current === userId) return;
       pushRegistrationAttempted.current = userId;
 
-      const token = await registerPushToken();
-      if (token) {
-        setExpoPushToken(token);
-        setPushTokenError(null);
-      } else {
+      try {
+        const token = await registerPushToken();
+        if (token) {
+          setExpoPushToken(token);
+          setPushTokenError(null);
+        } else {
+          setPushTokenError(
+            "Token belum terdaftar. Periksa izin notifikasi dan konfigurasi EAS.",
+          );
+        }
+      } catch (error) {
+        console.error("Pendaftaran push token otomatis gagal:", error);
         setPushTokenError(
-          "Token belum terdaftar. Periksa izin notifikasi dan konfigurasi EAS.",
+          error instanceof Error
+            ? error.message
+            : "Token belum terdaftar. Periksa izin notifikasi dan konfigurasi EAS.",
         );
       }
     })();
@@ -615,6 +572,13 @@ export default function Dashboard() {
   ]);
 
   const handleRegisterPushToken = async () => {
+    if (Platform.OS === "web") {
+      setPushTokenError(
+        "Pendaftaran Expo Push Token hanya tersedia pada Android dan iOS.",
+      );
+      return;
+    }
+
     const userId = auth?.session?.user?.id ?? auth?.user?.id;
     if (!userId || pushTokenLoading) return;
 
@@ -639,6 +603,14 @@ export default function Dashboard() {
         "Berhasil",
         "Expo Push Token berhasil didaftarkan dan disimpan.",
       );
+    } catch (error) {
+      console.error("Gagal mendaftarkan Expo Push Token:", error);
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Expo Push Token gagal didaftarkan.";
+      setPushTokenError(message);
+      Alert.alert("Pendaftaran Gagal", message);
     } finally {
       setPushTokenLoading(false);
     }
@@ -759,6 +731,29 @@ export default function Dashboard() {
           showNotificationToast(notification.title, notification.message);
         },
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          const updated = payload.new as {
+            id: string;
+            is_read: boolean;
+          };
+          if (!updated?.id) return;
+          setNotifications((current) =>
+            current.map((item) =>
+              item.id === updated.id
+                ? { ...item, read: Boolean(updated.is_read) }
+                : item,
+            ),
+          );
+        },
+      )
       .subscribe();
 
     return () => {
@@ -771,14 +766,6 @@ export default function Dashboard() {
     auth?.role,
     showNotificationToast,
   ]);
-
-  const filteredNotifications =
-    notificationFilter === "unread"
-      ? notifications.filter((item) => !item.read)
-      : notifications;
-  const visibleNotifications = showAllNotifications
-    ? filteredNotifications
-    : filteredNotifications.slice(0, 10);
 
   const testCourse: Course = {
     id: "TEST-NOTIFICATION",
@@ -1452,13 +1439,13 @@ export default function Dashboard() {
 
             <View style={styles.headerActions}>
               <Pressable
-                onPress={() => setShowNotificationPanel(true)}
+                onPress={() => router.push("./push")}
                 style={({ pressed }) => [
                   styles.notificationButton,
                   pressed && styles.menuTogglePressed,
                 ]}
                 accessibilityRole="button"
-                accessibilityLabel="Buka pemberitahuan"
+                accessibilityLabel="Buka semua notifikasi"
               >
                 <Text style={styles.notificationBell}>🔔</Text>
 
@@ -1504,229 +1491,6 @@ export default function Dashboard() {
             </Text>
           </View>
         </LinearGradient>
-
-        {/* NOTIFICATION DRAWER */}
-        <Modal
-          visible={showNotificationPanel}
-          transparent
-          animationType="fade"
-          statusBarTranslucent
-          onRequestClose={() => setShowNotificationPanel(false)}
-        >
-          <View style={styles.notificationOverlay}>
-            <Pressable
-              style={styles.notificationBackdrop}
-              onPress={() => setShowNotificationPanel(false)}
-            />
-
-            <View style={styles.notificationDrawer}>
-              <View style={styles.notificationHeader}>
-                <View>
-                  <Text style={styles.notificationTitle}>Pemberitahuan</Text>
-                  <Text style={styles.notificationSubtitle}>
-                    Informasi aktivitas akun Anda
-                  </Text>
-                </View>
-
-                <Pressable
-                  onPress={() => setShowNotificationPanel(false)}
-                  style={styles.notificationClose}
-                >
-                  <Text style={styles.notificationCloseText}>×</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.notificationToolbar}>
-                <View style={styles.notificationTabs}>
-                  <Pressable
-                    style={[
-                      styles.notificationTab,
-                      notificationFilter === "all" &&
-                        styles.notificationTabActive,
-                    ]}
-                    onPress={() => {
-                      setNotificationFilter("all");
-                      setShowAllNotifications(false);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.notificationTabText,
-                        notificationFilter === "all" &&
-                          styles.notificationTabTextActive,
-                      ]}
-                    >
-                      Semua ({notifications.length})
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    style={[
-                      styles.notificationTab,
-                      notificationFilter === "unread" &&
-                        styles.notificationTabActive,
-                    ]}
-                    onPress={() => {
-                      setNotificationFilter("unread");
-                      setShowAllNotifications(false);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.notificationTabText,
-                        notificationFilter === "unread" &&
-                          styles.notificationTabTextActive,
-                      ]}
-                    >
-                      Belum dibaca (
-                      {notifications.filter((item) => !item.read).length})
-                    </Text>
-                  </Pressable>
-                </View>
-                <Pressable
-                  style={[
-                    styles.markAllButton,
-                    notifications.every((item) => item.read) &&
-                      styles.markAllButtonDisabled,
-                  ]}
-                  disabled={notifications.every((item) => item.read)}
-                  onPress={async () => {
-                    const currentUserId =
-                      auth?.session?.user?.id ?? auth?.user?.id;
-                    if (!currentUserId) return;
-                    const unreadIds = notifications
-                      .filter((item) => !item.read)
-                      .map((item) => item.id);
-                    if (unreadIds.length === 0) return;
-                    const { data, error } = await supabase
-                      .from("notifications")
-                      .update({ is_read: true })
-                      .eq("user_id", currentUserId)
-                      .in("id", unreadIds)
-                      .eq("is_read", false)
-                      .select("id");
-                    if (error) {
-                      console.error(
-                        "Gagal menandai semua notifikasi mahasiswa:",
-                        error,
-                      );
-                      Alert.alert(
-                        "Gagal",
-                        error.message ||
-                          "Notifikasi belum berhasil ditandai dibaca.",
-                      );
-                      return;
-                    }
-                    const updatedIds = new Set(
-                      (data ?? []).map((item: { id: string }) => item.id),
-                    );
-                    if (updatedIds.size !== unreadIds.length) {
-                      Alert.alert(
-                        "Belum semua diperbarui",
-                        "Sebagian notifikasi tidak berubah. Periksa policy UPDATE pada tabel notifications di Supabase.",
-                      );
-                    }
-                    setNotifications((current) =>
-                      current.map((item) =>
-                        updatedIds.has(item.id)
-                          ? { ...item, read: true }
-                          : item,
-                      ),
-                    );
-                  }}
-                >
-                  <Text style={styles.markAllText}>Tandai semua dibaca</Text>
-                </Pressable>
-              </View>
-
-              <ScrollView
-                style={styles.notificationList}
-                showsVerticalScrollIndicator={false}
-              >
-                {visibleNotifications.length === 0 ? (
-                  <Text style={styles.notificationEmpty}>
-                    {notificationFilter === "unread"
-                      ? "Tidak ada pemberitahuan yang belum dibaca."
-                      : "Belum ada pemberitahuan."}
-                  </Text>
-                ) : (
-                  visibleNotifications.map((notification) => (
-                    <Pressable
-                      key={notification.id}
-                      onPress={() => {
-                        if (!notification.read)
-                          void markNotificationAsRead(notification.id);
-                      }}
-                      disabled={markingNotificationId === notification.id}
-                      style={[
-                        styles.notificationItem,
-                        notification.read && styles.notificationItemRead,
-                      ]}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${notification.title}, ${notification.read ? "sudah dibaca" : "belum dibaca"}. Tekan untuk menandai dibaca.`}
-                    >
-                      <View
-                        style={[
-                          styles.notificationDot,
-                          {
-                            backgroundColor: notification.read
-                              ? C.border
-                              : notification.color,
-                          },
-                        ]}
-                      />
-                      <View style={styles.notificationItemBody}>
-                        <View style={styles.notificationItemTitleRow}>
-                          <Text style={styles.notificationItemTitle}>
-                            {notification.title}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.notificationReadLabel,
-                              notification.read &&
-                                styles.notificationReadLabelDone,
-                            ]}
-                          >
-                            {markingNotificationId === notification.id
-                              ? "Menyimpan..."
-                              : notification.read
-                                ? "Dibaca"
-                                : "Baru · Tandai dibaca"}
-                          </Text>
-                        </View>
-                        <Text style={styles.notificationMessage}>
-                          {notification.message}
-                        </Text>
-                        <Text style={styles.notificationTime}>
-                          {new Date(notification.createdAt).toLocaleString(
-                            "id-ID",
-                          )}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  ))
-                )}
-                {filteredNotifications.length > 10 && (
-                  <Pressable
-                    style={styles.showAllButton}
-                    onPress={() =>
-                      setShowAllNotifications((current) => !current)
-                    }
-                  >
-                    <Text style={styles.showAllButtonText}>
-                      {showAllNotifications
-                        ? "Tampilkan lebih sedikit"
-                        : `Lihat semua notifikasi ({filteredNotifications.length})`}
-                    </Text>
-                  </Pressable>
-                )}
-                <Text style={styles.notificationFootnote}>
-                  Notifikasi tersimpan di akun Anda dan diperbarui realtime saat
-                  aplikasi terbuka.
-                </Text>
-              </ScrollView>
-            </View>
-          </View>
-        </Modal>
 
         {/* SIDEBAR */}
         <Modal
