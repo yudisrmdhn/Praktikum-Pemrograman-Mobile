@@ -1,0 +1,51 @@
+{
+  "version": "5",
+  "redirects": {
+    "https://esm.sh/@supabase/supabase-js@2": "https://esm.sh/@supabase/supabase-js@2.121.0"
+  },
+  "remote": {
+    "https://deno.land/std@0.224.0/async/delay.ts": "f90dd685b97c2f142b8069082993e437b1602b8e2561134827eeb7c12b95c499",
+    "https://deno.land/std@0.224.0/http/server.ts": "f9313804bf6467a1704f45f76cb6cd0a3396a3b31c316035e6a4c2035d1ea514",
+    "https://esm.sh/@supabase/supabase-js@2.121.0": "08b9b5f91e81806f5b8bbeea9951f7e8c271694b56f67faee42af1bb96be1242"
+  },
+  "workspace": {
+    "packageJson": {
+      "dependencies": [
+        "npm:@expo/ui@58.2",
+        "npm:@react-native-async-storage/async-storage@2.2.0",
+        "npm:@supabase/supabase-js@^2.119.2",
+        "npm:@types/react@19.3",
+        "npm:expo-clipboard@~58.0.4",
+        "npm:expo-constants@~58.0.16",
+        "npm:expo-dev-client@~58.0.23",
+        "npm:expo-device@~58.0.5",
+        "npm:expo-document-picker@~58.0.5",
+        "npm:expo-font@~58.0.12",
+        "npm:expo-glass-effect@~58.0.6",
+        "npm:expo-image@~58.0.19",
+        "npm:expo-linear-gradient@~58.0.4",
+        "npm:expo-linking@~58.0.17",
+        "npm:expo-location@~58.0.24",
+        "npm:expo-notifications@~58.1.12",
+        "npm:expo-router@~58.1.1",
+        "npm:expo-secure-store@~58.0.4",
+        "npm:expo-splash-screen@~58.0.15",
+        "npm:expo-status-bar@~58.0.6",
+        "npm:expo-symbols@~58.0.5",
+        "npm:expo-system-ui@~58.0.7",
+        "npm:expo-web-browser@58.1",
+        "npm:expo@~58.1.4",
+        "npm:react-dom@19.3.0",
+        "npm:react-native-gesture-handler@3.3",
+        "npm:react-native-reanimated@4.7.1",
+        "npm:react-native-safe-area-context@~5.11.1",
+        "npm:react-native-screens@4.31",
+        "npm:react-native-web@~0.21.4",
+        "npm:react-native-worklets@0.13.3",
+        "npm:react-native@0.88.2",
+        "npm:react@19.3.0",
+        "npm:typescript@~6.0.3"
+      ]
+    }
+  }
+}

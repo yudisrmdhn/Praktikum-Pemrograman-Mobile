@@ -2,6 +2,7 @@
 import { supabase } from "./supabase";
 
 // Mengambil presensi khusus mahasiswa yang sedang login.
+
 export async function getAttendance() {
   const { data: userData, error: userError } =
     await supabase.auth.getUser();
@@ -10,11 +11,35 @@ export async function getAttendance() {
     throw new Error("Pengguna belum login.");
   }
 
-  const { data, error } = await supabase
+  const userId = userData.user.id;
+
+  // Periksa role pengguna yang sedang login.
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("role")
+    .eq("id", userId)
+    .maybeSingle();
+
+  if (profileError) {
+    throw profileError;
+  }
+
+  if (!profile) {
+    throw new Error("Profil pengguna tidak ditemukan.");
+  }
+
+  // Ambil seluruh presensi jika admin.
+  let query = supabase
     .from("attendance")
     .select("*")
-    .eq("user_id", userData.user.id)
     .order("created_at", { ascending: false });
+
+  // Mahasiswa hanya mengambil presensinya sendiri.
+  if (profile.role !== "admin") {
+    query = query.eq("user_id", userId);
+  }
+
+  const { data, error } = await query;
 
   if (error) {
     throw error;

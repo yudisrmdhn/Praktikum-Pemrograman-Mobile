@@ -1,14 +1,15 @@
+
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useContext, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    Pressable,
-    RefreshControl,
-    ScrollView,
-    StyleSheet,
-    Text,
-    View,
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from "react-native";
 
 import { AuthContext } from "../contexts/AuthContext";
@@ -52,6 +53,7 @@ export default function PushScreen() {
     if (!userId || auth?.role !== "mahasiswa") {
       setNotifications([]);
       setLoading(false);
+      setRefreshing(false);
       return;
     }
 
@@ -62,11 +64,14 @@ export default function PushScreen() {
         .eq("user_id", userId)
         .order("created_at", { ascending: false });
 
-      if (error) throw error;
+      if (error) {
+        throw error;
+      }
 
       setNotifications((data ?? []) as NotificationItem[]);
     } catch (error) {
-      console.error("Gagal mengambil notifikasi:", error);
+      console.error("[PUSH] Gagal mengambil notifikasi:", error);
+
       Alert.alert(
         "Gagal",
         "Notifikasi tidak dapat dimuat. Periksa koneksi internet Anda.",
@@ -79,32 +84,47 @@ export default function PushScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (!auth || auth.loading) return;
+      if (!auth || auth.loading) {
+        return;
+      }
 
-      if (!auth.session) {
+      if (!auth.session || !auth.user) {
         router.replace("/login");
+        setLoading(false);
         return;
       }
 
       if (auth.role !== "mahasiswa") {
         router.replace("/login");
+        setLoading(false);
         return;
       }
 
       setLoading(true);
       void loadNotifications();
-    }, [auth?.loading, auth?.session, auth?.role, loadNotifications]),
+    }, [
+      auth?.loading,
+      auth?.session,
+      auth?.user,
+      auth?.role,
+      loadNotifications,
+      router,
+    ]),
   );
 
-  const refresh = () => {
+  const refresh = useCallback(() => {
+    if (refreshing) return;
+
     setRefreshing(true);
     void loadNotifications();
-  };
+  }, [loadNotifications, refreshing]);
 
   const markAsRead = async (notificationId: string) => {
     if (!userId) return;
 
-    const current = notifications.find((item) => item.id === notificationId);
+    const current = notifications.find(
+      (item) => item.id === notificationId,
+    );
 
     if (!current || current.is_read) return;
 
@@ -138,11 +158,14 @@ export default function PushScreen() {
 
       setNotifications((items) =>
         items.map((item) =>
-          item.id === notificationId ? { ...item, is_read: true } : item,
+          item.id === notificationId
+            ? { ...item, is_read: true }
+            : item,
         ),
       );
     } catch (error) {
-      console.error("Gagal memperbarui notifikasi:", error);
+      console.error("[PUSH] Gagal memperbarui notifikasi:", error);
+
       Alert.alert(
         "Gagal",
         error instanceof Error
@@ -174,29 +197,41 @@ export default function PushScreen() {
 
       if (error) throw error;
 
-      const updatedIds = new Set((data ?? []).map((item) => item.id));
+      const updatedIds = new Set(
+        (data ?? []).map((item) => item.id),
+      );
 
       setNotifications((items) =>
         items.map((item) =>
-          updatedIds.has(item.id) ? { ...item, is_read: true } : item,
+          updatedIds.has(item.id)
+            ? { ...item, is_read: true }
+            : item,
         ),
       );
 
       if (updatedIds.size !== unreadIds.length) {
         Alert.alert(
           "Informasi",
-          "Sebagian notifikasi belum berhasil diperbarui.",
+          "Sebagian notifikasi belum berhasil diperbarui. Periksa policy UPDATE Supabase.",
         );
       }
     } catch (error) {
-      console.error("Gagal menandai semua notifikasi:", error);
-      Alert.alert("Gagal", "Tidak dapat memperbarui semua notifikasi.");
+      console.error("[PUSH] Gagal menandai semua notifikasi:", error);
+
+      Alert.alert(
+        "Gagal",
+        error instanceof Error
+          ? error.message
+          : "Tidak dapat memperbarui semua notifikasi.",
+      );
     } finally {
       setMarkingAll(false);
     }
   };
 
-  const unreadCount = notifications.filter((item) => !item.is_read).length;
+  const unreadCount = notifications.filter(
+    (item) => !item.is_read,
+  ).length;
 
   const visibleNotifications =
     filter === "unread"
@@ -204,7 +239,13 @@ export default function PushScreen() {
       : notifications;
 
   const formatDate = (date: string) => {
-    return new Date(date).toLocaleString("id-ID", {
+    const parsedDate = new Date(date);
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      return "-";
+    }
+
+    return parsedDate.toLocaleString("id-ID", {
       day: "2-digit",
       month: "long",
       year: "numeric",
@@ -225,7 +266,10 @@ export default function PushScreen() {
   return (
     <View style={styles.screen}>
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backButton}>
+        <Pressable
+          onPress={() => router.back()}
+          style={styles.backButton}
+        >
           <Text style={styles.backText}>‹</Text>
         </Pressable>
 
@@ -239,13 +283,21 @@ export default function PushScreen() {
 
       <View style={styles.summary}>
         <View>
-          <Text style={styles.summaryLabel}>Total notifikasi</Text>
-          <Text style={styles.summaryNumber}>{notifications.length}</Text>
+          <Text style={styles.summaryLabel}>
+            Total notifikasi
+          </Text>
+          <Text style={styles.summaryNumber}>
+            {notifications.length}
+          </Text>
         </View>
 
         <View>
-          <Text style={styles.summaryLabel}>Belum dibaca</Text>
-          <Text style={styles.summaryNumber}>{unreadCount}</Text>
+          <Text style={styles.summaryLabel}>
+            Belum dibaca
+          </Text>
+          <Text style={styles.summaryNumber}>
+            {unreadCount}
+          </Text>
         </View>
       </View>
 
@@ -253,10 +305,16 @@ export default function PushScreen() {
         <View style={styles.tabs}>
           <Pressable
             onPress={() => setFilter("all")}
-            style={[styles.tab, filter === "all" && styles.activeTab]}
+            style={[
+              styles.tab,
+              filter === "all" && styles.activeTab,
+            ]}
           >
             <Text
-              style={[styles.tabText, filter === "all" && styles.activeTabText]}
+              style={[
+                styles.tabText,
+                filter === "all" && styles.activeTabText,
+              ]}
             >
               Semua
             </Text>
@@ -264,7 +322,10 @@ export default function PushScreen() {
 
           <Pressable
             onPress={() => setFilter("unread")}
-            style={[styles.tab, filter === "unread" && styles.activeTab]}
+            style={[
+              styles.tab,
+              filter === "unread" && styles.activeTab,
+            ]}
           >
             <Text
               style={[
@@ -278,11 +339,14 @@ export default function PushScreen() {
         </View>
 
         <Pressable
-          onPress={markAllAsRead}
+          onPress={() => void markAllAsRead()}
           disabled={unreadCount === 0 || markingAll}
         >
           <Text
-            style={[styles.markAll, unreadCount === 0 && styles.disabledText]}
+            style={[
+              styles.markAll,
+              unreadCount === 0 && styles.disabledText,
+            ]}
           >
             {markingAll ? "Memproses..." : "Baca semua"}
           </Text>
@@ -303,7 +367,11 @@ export default function PushScreen() {
         {visibleNotifications.length === 0 ? (
           <View style={styles.empty}>
             <Text style={styles.emptyIcon}>🔔</Text>
-            <Text style={styles.emptyTitle}>Belum ada notifikasi</Text>
+
+            <Text style={styles.emptyTitle}>
+              Belum ada notifikasi
+            </Text>
+
             <Text style={styles.muted}>
               {filter === "unread"
                 ? "Semua notifikasi sudah dibaca."
@@ -325,28 +393,38 @@ export default function PushScreen() {
                 style={[
                   styles.dot,
                   {
-                    backgroundColor: item.is_read ? C.border : C.maroon,
+                    backgroundColor: item.is_read
+                      ? C.border
+                      : C.maroon,
                   },
                 ]}
               />
 
               <View style={styles.cardBody}>
                 <View style={styles.cardTop}>
-                  <Text style={styles.cardTitle}>{item.title}</Text>
+                  <Text style={styles.cardTitle}>
+                    {item.title}
+                  </Text>
 
                   <Text
                     style={[
                       styles.status,
-                      item.is_read ? styles.readStatus : styles.unreadStatus,
+                      item.is_read
+                        ? styles.readStatus
+                        : styles.unreadStatus,
                     ]}
                   >
                     {item.is_read ? "Dibaca" : "Baru"}
                   </Text>
                 </View>
 
-                <Text style={styles.message}>{item.message}</Text>
+                <Text style={styles.message}>
+                  {item.message}
+                </Text>
 
-                <Text style={styles.date}>{formatDate(item.created_at)}</Text>
+                <Text style={styles.date}>
+                  {formatDate(item.created_at)}
+                </Text>
               </View>
             </Pressable>
           ))

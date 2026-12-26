@@ -12,6 +12,7 @@ import {
   Animated,
   Modal,
   Pressable,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -20,7 +21,11 @@ import {
   useWindowDimensions,
 } from "react-native";
 
-import { useRouter } from "expo-router";
+import Constants from "expo-constants";
+import * as Notifications from "expo-notifications";
+import * as SecureStore from "expo-secure-store";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import * as Clipboard from "expo-clipboard";
 import { AuthContext } from "../../contexts/AuthContext";
 import { getStudents, type Student } from "../../services/api";
 import { getAttendance } from "../../services/attendance";
@@ -86,6 +91,7 @@ type SectionName = "mahasiswa" | "presensi" | "izin";
 
 export default function AdminIndex() {
   const router = useRouter();
+  const { section: notificationSection } = useLocalSearchParams<{ section?: string }>();
   const auth = useContext(AuthContext);
   const { width } = useWindowDimensions();
 
@@ -122,9 +128,10 @@ export default function AdminIndex() {
   const [apiLoaded, setApiLoaded] = useState(false);
   const [showApiStudents, setShowApiStudents] = useState(false);
   const [showNotificationPanel, setShowNotificationPanel] = useState(false);
-  const [pushTargetId, setPushTargetId] = useState("");
   const [pushTitle, setPushTitle] = useState("Pemberitahuan AttendUMM");
   const [pushBody, setPushBody] = useState("");
+  const [adminPushToken, setAdminPushToken] = useState<string | null>(null);
+  const [adminTokenLoading, setAdminTokenLoading] = useState(false);
   const [pushSending, setPushSending] = useState(false);
   const [pushResult, setPushResult] = useState("");
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -444,6 +451,38 @@ export default function AdminIndex() {
     }, 280);
   };
 
+  // Membuka bagian dashboard sesuai parameter dari notifikasi.
+  // Semua bagian admin tetap berada pada satu halaman /admin.
+  useEffect(() => {
+    if (loading || !notificationSection) return;
+
+    const section = notificationSection.toLowerCase();
+    const timer = setTimeout(() => {
+      if (section === "dashboard") {
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
+        return;
+      }
+
+      const sectionMap: Record<string, SectionName> = {
+        mahasiswa: "mahasiswa",
+        rekap: "presensi",
+        presensi: "presensi",
+        izin: "izin",
+      };
+      const target = sectionMap[section];
+      if (target) {
+        scrollRef.current?.scrollTo({
+          y: Math.max(sectionPositions.current[target] - 15, 0),
+          animated: true,
+        });
+      } else {
+        console.warn("[ADMIN] Bagian notifikasi tidak dikenal:", notificationSection);
+      }
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [loading, notificationSection]);
+
   const loadApiStudents = async () => {
     if (apiLoaded) {
       setShowApiStudents((previous) => !previous);
@@ -470,44 +509,118 @@ export default function AdminIndex() {
     }
   };
 
-  const handleSendRemotePush = async () => {
-    if (!pushTargetId || !pushTitle.trim() || !pushBody.trim() || pushSending) {
-      Alert.alert(
-        "Data belum lengkap",
-        "Pilih mahasiswa dan isi judul serta isi notifikasi.",
-      );
+  const ADMIN_PUSH_TOKEN_KEY = "attendumm_admin_expo_push_token";
+
+  // Muat token admin yang pernah disimpan pada perangkat ini.
+  useEffect(() => {
+    let mounted = true;
+    SecureStore.getItemAsync(ADMIN_PUSH_TOKEN_KEY)
+      .then((token) => {
+        if (mounted && token) setAdminPushToken(token);
+      })
+      .catch((error) => {
+        console.error("Gagal memuat token admin lokal:", error);
+      });
+    return () => { mounted = false; };
+  }, []);
+
+  const handleRegisterAdminPushToken = async () => {
+    if (adminTokenLoading) return;
+    try {
+      setAdminTokenLoading(true);
+
+      if (Platform.OS === "web") {
+        throw new Error("Expo Push Token harus dibuat dari aplikasi Android atau iOS, bukan browser.");
+      }
+
+      let permission = await Notifications.getPermissionsAsync();
+      if (permission.status !== "granted") {
+        permission = await Notifications.requestPermissionsAsync();
+      }
+      if (permission.status !== "granted") {
+        throw new Error("Izin notifikasi belum diberikan pada perangkat admin.");
+      }
+
+      const projectId =
+        Constants.expoConfig?.extra?.eas?.projectId ??
+        Constants.easConfig?.projectId;
+      if (!projectId) {
+        throw new Error("EAS Project ID tidak ditemukan. Periksa konfigurasi app.json/app.config.");
+      }
+
+      const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+      if (!token) throw new Error("Expo tidak mengembalikan Push Token.");
+
+      // Token hanya disimpan secara lokal di perangkat admin; tidak masuk tabel push_tokens mahasiswa.
+      await SecureStore.setItemAsync(ADMIN_PUSH_TOKEN_KEY, token);
+      setAdminPushToken(token);
+      Alert.alert("Token berhasil diperbarui", "Token perangkat admin sudah tersimpan di perangkat ini dan siap disalin ke Expo Push Notifications Tool.");
+    } catch (error) {
+      console.error("[ADMIN PUSH] Gagal membuat/memperbarui token:", error);
+      Alert.alert("Gagal memperbarui token", error instanceof Error ? error.message : "Terjadi kesalahan saat membuat token admin.");
+    } finally {
+      setAdminTokenLoading(false);
+    }
+  };
+
+  const handleCopyAdminPushToken = async () => {
+    if (!adminPushToken) {
+      Alert.alert("Token belum tersedia", "Tekan Buat / Perbarui Token terlebih dahulu.");
       return;
     }
     try {
+      await Clipboard.setStringAsync(adminPushToken);
+      Alert.alert("Berhasil", "Expo Push Token admin berhasil disalin.");
+    } catch {
+      Alert.alert("Gagal", "Token tidak dapat disalin.");
+    }
+  };
+
+  // Tombol kirim menguji notifikasi ke perangkat admin yang tokennya dibuat di atas.
+  const handleSendRemotePush = async () => {
+    if (pushSending) return;
+    if (!adminPushToken) {
+      Alert.alert("Token belum tersedia", "Buat / perbarui token admin terlebih dahulu.");
+      return;
+    }
+    if (!pushTitle.trim() || !pushBody.trim()) {
+      Alert.alert("Data belum lengkap", "Isi judul dan pesan notifikasi terlebih dahulu.");
+      return;
+    }
+
+    try {
       setPushSending(true);
       setPushResult("");
-      const { data, error } = await supabase.functions.invoke(
-        "send-push-notification",
-        {
-          body: {
-            user_id: pushTargetId,
-            title: pushTitle.trim(),
-            body: pushBody.trim(),
-            data: { source: "admin_announcement" },
-          },
-        },
-      );
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-      setPushResult(
-        "Permintaan pengiriman berhasil diteruskan. Periksa respons Expo dan perangkat penerima.",
-      );
+      const response = await fetch("https://exp.host/--/api/v2/push/send", {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          to: adminPushToken,
+          title: pushTitle.trim(),
+          body: pushBody.trim(),
+          sound: "default",
+          data: { source: "admin_test_notification" },
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result?.errors?.[0]?.message || result?.message || `HTTP ${response.status}`);
+      }
+      const ticket = Array.isArray(result?.data) ? result.data[0] : result?.data;
+      if (ticket?.status !== "ok") {
+        throw new Error(ticket?.message || ticket?.details?.error || "Expo menolak permintaan push notification.");
+      }
+
+      const message = "Permintaan notifikasi ke perangkat admin berhasil diterima Expo. Periksa perangkat untuk memastikan notifikasi tampil.";
+      setPushResult(message);
+      Alert.alert("Notifikasi dikirim", message);
       setPushBody("");
-      Alert.alert(
-        "Permintaan dikirim",
-        "Edge Function menerima permintaan. Ini belum menjamin perangkat menerima notifikasi; periksa hasil tiket Expo.",
-      );
     } catch (error) {
-      console.error("Gagal mengirim Remote Push:", error);
-      Alert.alert(
-        "Gagal mengirim",
-        error instanceof Error ? error.message : "Terjadi kesalahan.",
-      );
+      const message = error instanceof Error ? error.message : "Terjadi kesalahan saat mengirim notifikasi.";
+      console.error("[ADMIN PUSH] Gagal mengirim:", error);
+      setPushResult(`Gagal: ${message}`);
+      Alert.alert("Gagal mengirim", message);
     } finally {
       setPushSending(false);
     }
@@ -1093,114 +1206,55 @@ export default function AdminIndex() {
             marginBottom: 20,
           }}
         >
-          <Text
-            style={{
-              color: C.maroon,
-              fontSize: 13,
-              fontWeight: "800",
-              letterSpacing: 0.5,
-            }}
-          >
+          <Text style={{ color: C.maroon, fontSize: 13, fontWeight: "800", letterSpacing: 0.5 }}>
             REMOTE PUSH NOTIFICATION
           </Text>
-          <Text
-            style={{
-              color: C.text,
-              fontSize: 17,
-              fontWeight: "700",
-              marginTop: 5,
-            }}
-          >
+          <Text style={{ color: C.text, fontSize: 17, fontWeight: "700", marginTop: 5 }}>
             Kirim notifikasi ke mahasiswa
           </Text>
-          <Text
-            style={{
-              color: C.muted,
-              fontSize: 12,
-              lineHeight: 18,
-              marginTop: 5,
-            }}
-          >
-            Pilih penerima yang sudah mendaftarkan Expo Push Token dari
-            dashboard mahasiswa.
+          <Text style={{ color: C.muted, fontSize: 12, lineHeight: 18, marginTop: 5 }}>
+            Token ini khusus untuk perangkat admin yang sedang digunakan. Salin token untuk pengujian melalui Expo Push Notifications Tool. Tombol kirim di bawah mengirim notifikasi langsung ke perangkat admin ini.
           </Text>
-          <Text
-            style={{
-              color: C.text,
-              fontSize: 12,
-              fontWeight: "700",
-              marginTop: 14,
-              marginBottom: 6,
-            }}
-          >
-            Penerima
+
+          <Text style={{ color: C.text, fontSize: 12, fontWeight: "700", marginTop: 14, marginBottom: 6 }}>
+            Expo Push Token Admin
           </Text>
-          <ScrollView
-            style={{
-              maxHeight: 160,
-              borderWidth: 1,
-              borderColor: C.border,
-              borderRadius: 9,
-            }}
-            nestedScrollEnabled
-          >
-            {students.map((student) => (
-              <Pressable
-                key={student.id}
-                onPress={() => setPushTargetId(student.id)}
-                style={{
-                  padding: 11,
-                  backgroundColor:
-                    pushTargetId === student.id ? C.soft : C.white,
-                  borderBottomWidth: 1,
-                  borderBottomColor: C.border,
-                }}
-              >
-                <Text
-                  style={{ color: C.text, fontWeight: "700", fontSize: 13 }}
-                >
-                  {student.nama || "Tanpa nama"}
-                </Text>
-                <Text style={{ color: C.muted, fontSize: 11 }}>
-                  NIM: {student.nim || "-"}{" "}
-                  {pushTargetId === student.id ? " · Dipilih" : ""}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-          <Text
-            style={{
-              color: C.text,
-              fontSize: 12,
-              fontWeight: "700",
-              marginTop: 12,
-              marginBottom: 6,
-            }}
-          >
-            Judul
+          <View style={{ padding: 11, borderRadius: 9, borderWidth: 1, borderColor: C.border, backgroundColor: C.softCream }}>
+            <Text selectable style={{ color: C.text, fontSize: 11, lineHeight: 17 }}>
+              {adminPushToken || "Token admin belum dimuat. Tekan Buat / Perbarui Token."}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", gap: 8, marginTop: 9 }}>
+            <Pressable
+              onPress={() => void handleRegisterAdminPushToken()}
+              disabled={adminTokenLoading}
+              style={{ flex: 1, padding: 12, borderRadius: 9, backgroundColor: C.maroon, alignItems: "center", opacity: adminTokenLoading ? 0.6 : 1 }}
+            >
+              <Text style={{ color: C.white, fontWeight: "700", fontSize: 12 }}>
+                {adminTokenLoading ? "Memperbarui..." : "Buat / Perbarui Token"}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void handleCopyAdminPushToken()}
+              disabled={!adminPushToken}
+              style={{ paddingHorizontal: 18, justifyContent: "center", borderRadius: 9, backgroundColor: C.soft, borderWidth: 1, borderColor: C.border, opacity: adminPushToken ? 1 : 0.5 }}
+            >
+              <Text style={{ color: C.maroon, fontWeight: "700", fontSize: 12 }}>Salin</Text>
+            </Pressable>
+          </View>
+
+          <Text style={{ color: C.text, fontSize: 12, fontWeight: "700", marginTop: 14, marginBottom: 6 }}>
+            Judul Notifikasi
           </Text>
           <TextInput
             value={pushTitle}
             onChangeText={setPushTitle}
             placeholder="Judul notifikasi"
-            style={{
-              borderWidth: 1,
-              borderColor: C.border,
-              borderRadius: 9,
-              padding: 11,
-              color: C.text,
-            }}
+            style={{ borderWidth: 1, borderColor: C.border, borderRadius: 9, padding: 11, color: C.text }}
           />
-          <Text
-            style={{
-              color: C.text,
-              fontSize: 12,
-              fontWeight: "700",
-              marginTop: 12,
-              marginBottom: 6,
-            }}
-          >
-            Pesan
+
+          <Text style={{ color: C.text, fontSize: 12, fontWeight: "700", marginTop: 12, marginBottom: 6 }}>
+            Pesan Notifikasi
           </Text>
           <TextInput
             value={pushBody}
@@ -1208,34 +1262,29 @@ export default function AdminIndex() {
             placeholder="Tulis pesan untuk mahasiswa..."
             multiline
             textAlignVertical="top"
-            style={{
-              minHeight: 90,
-              borderWidth: 1,
-              borderColor: C.border,
-              borderRadius: 9,
-              padding: 11,
-              color: C.text,
-            }}
+            style={{ minHeight: 90, borderWidth: 1, borderColor: C.border, borderRadius: 9, padding: 11, color: C.text }}
           />
+
           {pushResult ? (
             <Text style={{ color: C.green, fontSize: 12, marginTop: 8 }}>
               {pushResult}
             </Text>
           ) : null}
+
           <Pressable
             onPress={() => void handleSendRemotePush()}
-            disabled={pushSending || !students.length}
+            disabled={pushSending || !adminPushToken}
             style={{
               backgroundColor: C.maroon,
               borderRadius: 9,
               paddingVertical: 13,
               alignItems: "center",
               marginTop: 12,
-              opacity: pushSending || !students.length ? 0.55 : 1,
+              opacity: pushSending || !adminPushToken ? 0.55 : 1,
             }}
           >
             <Text style={{ color: C.white, fontWeight: "700" }}>
-              {pushSending ? "Mengirim..." : "Kirim Push Notification"}
+              {pushSending ? "Mengirim..." : "Kirim Notifikasi Sekarang"}
             </Text>
           </Pressable>
         </View>

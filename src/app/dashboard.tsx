@@ -27,15 +27,10 @@ import { addAttendance, getAttendance } from "../services/attendance";
 import {
   cancelLocalNotification,
   getScheduledNotifications,
-  requestNotificationPermission,
-  scheduleDailyNotification,
   scheduleWeeklyNotification,
-  sendLocalNotification,
 } from "../services/notification";
-import { registerPushToken } from "../services/pushNotificationService";
 import { supabase } from "../services/supabase";
 
-import * as Clipboard from "expo-clipboard";
 
 const C = {
   maroon: "#641E32",
@@ -184,10 +179,10 @@ const courses: Course[] = [
   },
 ];
 
-const days = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+const days = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"];
 
 const getTodayName = () =>
-  ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"][
+  ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"][
     new Date().getDay()
   ];
 
@@ -232,49 +227,19 @@ export default function Dashboard() {
   const auth = useContext(AuthContext);
   const profile = auth?.profile;
 
-  const [nimClipboard, setNimClipboard] = useState("");
-  const handleReadClipboard = async () => {
-    try {
-      const copiedText = await Clipboard.getStringAsync();
-
-      if (!copiedText.trim()) {
-        Alert.alert("Informasi", "Clipboard masih kosong.");
-        return;
-      }
-
-      setNimClipboard(copiedText.trim());
-    } catch (error) {
-      Alert.alert("Error", "Gagal membaca clipboard.");
-    }
-  };
-
   const { width } = useWindowDimensions();
 
   const [selectedDay, setSelectedDay] = useState(() =>
     days.includes(getTodayName()) ? getTodayName() : "Senin",
   );
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
+  const [showAttendanceHistory, setShowAttendanceHistory] = useState(false);
 
   const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [practicalCourses, setPracticalCourses] = useState<Course[]>([]);
   const [reminderIds, setReminderIds] = useState<Record<string, string>>({});
   const [reminderLoading, setReminderLoading] = useState<string | null>(null);
-  const [testDelayId, setTestDelayId] = useState<string | null>(null);
-  const testDelayIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
-    null,
-  );
-  const [testNoonId, setTestNoonId] = useState<string | null>(null);
-  const [testScheduleLoading, setTestScheduleLoading] = useState<string | null>(
-    null,
-  );
-  const [expoPushToken, setExpoPushToken] = useState<string | null>(null);
-  const [pushTokenLoading, setPushTokenLoading] = useState(false);
-  const [pushTokenError, setPushTokenError] = useState<string | null>(null);
-
-  // Mode uji: jadwal dummy hanya tampil di aplikasi dan tidak disimpan ke Supabase.
-  const testMode = true;
-
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [leaveSubmitting, setLeaveSubmitting] = useState(false);
@@ -500,133 +465,6 @@ export default function Dashboard() {
     };
   }, []);
 
-  // Ambil token perangkat milik akun yang sedang login.
-  const loadRegisteredPushToken = useCallback(async () => {
-    const userId = auth?.session?.user?.id ?? auth?.user?.id;
-    if (!userId || auth?.role !== "mahasiswa") {
-      setExpoPushToken(null);
-      return;
-    }
-
-    const { data, error } = await supabase
-      .from("push_tokens")
-      .select("expo_push_token")
-      .eq("user_id", userId)
-      .order("updated_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (error) {
-      console.error("Gagal memuat Expo Push Token:", error);
-      setPushTokenError(error.message);
-      return;
-    }
-
-    setExpoPushToken(data?.expo_push_token ?? null);
-    setPushTokenError(null);
-  }, [auth?.session?.user?.id, auth?.user?.id, auth?.role]);
-
-  // Muat token yang sudah tersimpan, lalu daftarkan otomatis jika belum ada.
-  const pushRegistrationAttempted = useRef<string | null>(null);
-
-  useEffect(() => {
-    const userId = auth?.session?.user?.id ?? auth?.user?.id;
-    if (Platform.OS === "web") return;
-    if (!userId || auth?.role !== "mahasiswa") {
-      pushRegistrationAttempted.current = null;
-      void loadRegisteredPushToken();
-      return;
-    }
-
-    void (async () => {
-      await loadRegisteredPushToken();
-
-      // Hindari meminta izin berulang kali akibat render ulang.
-      if (pushRegistrationAttempted.current === userId) return;
-      pushRegistrationAttempted.current = userId;
-
-      try {
-        const token = await registerPushToken();
-        if (token) {
-          setExpoPushToken(token);
-          setPushTokenError(null);
-        } else {
-          setPushTokenError(
-            "Token belum terdaftar. Periksa izin notifikasi dan konfigurasi EAS.",
-          );
-        }
-      } catch (error) {
-        console.error("Pendaftaran push token otomatis gagal:", error);
-        setPushTokenError(
-          error instanceof Error
-            ? error.message
-            : "Token belum terdaftar. Periksa izin notifikasi dan konfigurasi EAS.",
-        );
-      }
-    })();
-  }, [
-    auth?.session?.user?.id,
-    auth?.user?.id,
-    auth?.role,
-    loadRegisteredPushToken,
-  ]);
-
-  const handleRegisterPushToken = async () => {
-    if (Platform.OS === "web") {
-      setPushTokenError(
-        "Pendaftaran Expo Push Token hanya tersedia pada Android dan iOS.",
-      );
-      return;
-    }
-
-    const userId = auth?.session?.user?.id ?? auth?.user?.id;
-    if (!userId || pushTokenLoading) return;
-
-    setPushTokenLoading(true);
-    setPushTokenError(null);
-    try {
-      const token = await registerPushToken();
-      if (!token) {
-        setPushTokenError(
-          "Pendaftaran token gagal. Periksa izin notifikasi dan konfigurasi EAS.",
-        );
-        Alert.alert(
-          "Pendaftaran Gagal",
-          "Expo Push Token belum berhasil didaftarkan.",
-        );
-        return;
-      }
-
-      setExpoPushToken(token);
-      await loadRegisteredPushToken();
-      Alert.alert(
-        "Berhasil",
-        "Expo Push Token berhasil didaftarkan dan disimpan.",
-      );
-    } catch (error) {
-      console.error("Gagal mendaftarkan Expo Push Token:", error);
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Expo Push Token gagal didaftarkan.";
-      setPushTokenError(message);
-      Alert.alert("Pendaftaran Gagal", message);
-    } finally {
-      setPushTokenLoading(false);
-    }
-  };
-
-  const handleCopyPushToken = async () => {
-    if (!expoPushToken) return;
-    try {
-      await Clipboard.setStringAsync(expoPushToken);
-      Alert.alert("Berhasil", "Expo Push Token berhasil disalin.");
-    } catch (error) {
-      console.error("Gagal menyalin Expo Push Token:", error);
-      Alert.alert("Gagal", "Token tidak berhasil disalin.");
-    }
-  };
-
   const notificationLoginUserId = auth?.session?.user?.id ?? auth?.user?.id;
   useEffect(() => {
     initialNotificationToastShown.current = false;
@@ -767,20 +605,9 @@ export default function Dashboard() {
     showNotificationToast,
   ]);
 
-  const testCourse: Course = {
-    id: "TEST-NOTIFICATION",
-    day: getTodayName(),
-    name: "TES NOTIFIKASI",
-    startTime: "00:00",
-    endTime: "23:59",
-    time: "00.00–23.59",
-    className: "TEST",
-    room: "Uji Coba Notifikasi",
-  };
-
   const allCourses = useMemo(
-    () => [...courses, ...practicalCourses, ...(testMode ? [testCourse] : [])],
-    [practicalCourses, testMode],
+    () => [...courses, ...practicalCourses],
+    [practicalCourses],
   );
 
   const coursesByDay = useMemo(
@@ -818,118 +645,8 @@ export default function Dashboard() {
     void refreshCourseReminders();
   }, [refreshCourseReminders, practicalCourses]);
 
-  // Pulihkan status pengingat harian pukul 12.00 dari jadwal lokal perangkat.
-  // Pengulangan 5 detik memakai timer saat dashboard aktif, bukan scheduled notification,
-  // karena iOS membatasi repeating notification native dengan interval sangat pendek.
-  useEffect(() => {
-    const refreshTestReminders = async () => {
-      const scheduled = await getScheduledNotifications();
-      const noon = scheduled.find(
-        (item) => item.content.data?.testNotificationType === "daily-noon",
-      );
-      setTestNoonId(noon?.identifier ?? null);
-    };
-    void refreshTestReminders();
-
-    return () => {
-      if (testDelayIntervalRef.current) {
-        clearInterval(testDelayIntervalRef.current);
-        testDelayIntervalRef.current = null;
-      }
-    };
-  }, []);
-
-  const scheduleTestDelay = async () => {
-    if (testScheduleLoading) return;
-    setTestScheduleLoading("delay");
-    try {
-      if (testDelayIntervalRef.current) {
-        Alert.alert("Sudah aktif", "Pengingat 5 detik sudah aktif.");
-        return;
-      }
-
-      const permissionGranted = await requestNotificationPermission();
-      if (!permissionGranted) {
-        Alert.alert(
-          "Izin diperlukan",
-          "Aktifkan izin notifikasi untuk menjalankan tes.",
-        );
-        return;
-      }
-
-      testDelayIntervalRef.current = setInterval(() => {
-        void sendLocalNotification(
-          "Tes Notifikasi 5 Detik",
-          "Notifikasi uji AttendUMM.",
-        );
-      }, 5000);
-      setTestDelayId("running-5s-interval");
-      Alert.alert("Berhasil", "Tes notifikasi 5 detik diaktifkan.");
-    } finally {
-      setTestScheduleLoading(null);
-    }
-  };
-
-  const cancelTestDelay = async () => {
-    if (!testDelayIntervalRef.current || testScheduleLoading) return;
-    setTestScheduleLoading("cancel-delay");
-    try {
-      clearInterval(testDelayIntervalRef.current);
-      testDelayIntervalRef.current = null;
-      setTestDelayId(null);
-      Alert.alert("Dibatalkan", "Tes notifikasi 5 detik dihentikan.");
-    } finally {
-      setTestScheduleLoading(null);
-    }
-  };
-
-  const scheduleTestNoon = async () => {
-    if (testScheduleLoading) return;
-    setTestScheduleLoading("noon");
-    try {
-      if (testNoonId) {
-        Alert.alert("Sudah aktif", "Pengingat pukul 12.00 sudah aktif.");
-        return;
-      }
-      const id = await scheduleDailyNotification(
-        "Tes Notifikasi Pukul 12.00",
-        "Ini adalah notifikasi uji harian AttendUMM.",
-        12,
-        0,
-        { testNotificationType: "daily-noon" },
-      );
-      if (!id) {
-        Alert.alert(
-          "Gagal",
-          "Notifikasi pukul 12.00 tidak dapat dijadwalkan. Periksa izin notifikasi.",
-        );
-        return;
-      }
-      setTestNoonId(id);
-      Alert.alert("Berhasil", "Pengingat pukul 12.00 berhasil diaktifkan.");
-    } finally {
-      setTestScheduleLoading(null);
-    }
-  };
-
-  const cancelTestNoon = async () => {
-    if (!testNoonId || testScheduleLoading) return;
-    setTestScheduleLoading("cancel-noon");
-    try {
-      await cancelLocalNotification(testNoonId);
-      setTestNoonId(null);
-      Alert.alert(
-        "Dibatalkan",
-        "Notifikasi harian pukul 12.00 berhasil dibatalkan.",
-      );
-    } finally {
-      setTestScheduleLoading(null);
-    }
-  };
-
   const toggleCourseReminder = async (course: Course) => {
     const courseId = String(course.id);
-    if (courseId === "TEST-NOTIFICATION") return;
     if (reminderLoading) return;
     setReminderLoading(courseId);
 
@@ -1087,7 +804,7 @@ export default function Dashboard() {
 
       const todaysCourses = allCourses.filter(
         (course) =>
-          course.day === todayName && course.id !== "TEST-NOTIFICATION",
+          course.day === todayName,
       );
       let insertedCount = 0;
 
@@ -1142,27 +859,6 @@ export default function Dashboard() {
   const handleAttendance = async () => {
     if (!selectedCourse) {
       Alert.alert("Peringatan", "Pilih mata kuliah terlebih dahulu.");
-      return;
-    }
-
-    // Jadwal uji hanya mengirim local notification; tidak membuat presensi.
-    if (selectedCourse.id === "TEST-NOTIFICATION") {
-      try {
-        setSubmitting(true);
-        await sendLocalNotification(
-          "Tes Notifikasi AttendUMM",
-          "Local notification berhasil dikirim dari dashboard.",
-        );
-        Alert.alert(
-          "Tes Notifikasi",
-          "Permintaan notifikasi sudah dikirim. Jika izin diberikan, notifikasi akan tampil di perangkat.",
-        );
-      } catch (error) {
-        console.error("Gagal menjalankan tes notifikasi:", error);
-        Alert.alert("Gagal", "Notifikasi tidak berhasil dikirim.");
-      } finally {
-        setSubmitting(false);
-      }
       return;
     }
 
@@ -1594,26 +1290,6 @@ export default function Dashboard() {
             <Text style={styles.profileLabel}>INFORMASI MAHASISWA</Text>
             <Text style={styles.profileName}>{profile.nama}</Text>
             <Text style={styles.profileDetail}>NIM: {profile.nim || "-"}</Text>
-            <Pressable
-              onPress={handleReadClipboard}
-              style={{
-                backgroundColor: C.soft,
-                padding: 10,
-                borderRadius: 8,
-                marginTop: 8,
-                alignSelf: "flex-start",
-              }}
-            >
-              <Text style={{ color: C.maroon, fontWeight: "600" }}>
-                Ambil NIM dari Clipboard
-              </Text>
-            </Pressable>
-
-            {nimClipboard !== "" && (
-              <Text style={styles.profileDetail}>
-                Hasil Clipboard: {nimClipboard}
-              </Text>
-            )}
             <Text style={styles.profileDetail}>
               Program Studi: {profile.prodi || "-"}
             </Text>
@@ -1793,8 +1469,7 @@ export default function Dashboard() {
                       </Text>
                     )}
                   </Pressable>
-                  {String(course.id) !== "TEST-NOTIFICATION" && (
-                    <View
+                  <View
                       style={{ flexDirection: "row", gap: 8, marginTop: 12 }}
                     >
                       <Pressable
@@ -1875,8 +1550,7 @@ export default function Dashboard() {
                             : "Cancel Pengingat"}
                         </Text>
                       </Pressable>
-                    </View>
-                  )}
+                  </View>
                 </View>
               );
             })
@@ -1892,273 +1566,7 @@ export default function Dashboard() {
                 {selectedCourse.room}
               </Text>
 
-              {selectedCourse.id === "TEST-NOTIFICATION" ? (
-                <>
-                  <Pressable
-                    style={[
-                      styles.primaryButton,
-                      submitting && styles.disabledButton,
-                    ]}
-                    onPress={handleAttendance}
-                    disabled={submitting}
-                  >
-                    <Text style={styles.buttonText}>
-                      {submitting
-                        ? "MENGIRIM NOTIFIKASI..."
-                        : "TES NOTIFIKASI LANGSUNG"}
-                    </Text>
-                  </Pressable>
-
-                  <Text
-                    style={{
-                      color: C.text,
-                      fontWeight: "700",
-                      marginTop: 18,
-                      marginBottom: 8,
-                    }}
-                  >
-                    TES NOTIFIKASI SETIAP 5 DETIK
-                  </Text>
-                  <View style={{ flexDirection: "row", gap: 8 }}>
-                    <Pressable
-                      onPress={() => void scheduleTestDelay()}
-                      disabled={!!testDelayId || !!testScheduleLoading}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 11,
-                        borderRadius: 10,
-                        alignItems: "center",
-                        backgroundColor: C.soft,
-                        borderWidth: 1,
-                        borderColor: C.border,
-                        opacity: testDelayId || testScheduleLoading ? 0.5 : 1,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: C.maroon,
-                          fontWeight: "700",
-                          textAlign: "center",
-                        }}
-                      >
-                        {testScheduleLoading === "delay"
-                          ? "Memproses..."
-                          : testDelayId
-                            ? "Aktif 5 Detik"
-                            : "Aktifkan 5 Detik"}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => void cancelTestDelay()}
-                      disabled={!testDelayId || !!testScheduleLoading}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 11,
-                        borderRadius: 10,
-                        alignItems: "center",
-                        backgroundColor: testDelayId ? C.greenBg : C.soft,
-                        borderWidth: 1,
-                        borderColor: testDelayId ? C.green : C.border,
-                        opacity: !testDelayId || testScheduleLoading ? 0.5 : 1,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: testDelayId ? C.green : C.muted,
-                          fontWeight: "700",
-                          textAlign: "center",
-                        }}
-                      >
-                        {testScheduleLoading === "cancel-delay"
-                          ? "Memproses..."
-                          : "Cancel 5 Detik"}
-                      </Text>
-                    </Pressable>
-                  </View>
-
-                  <Text
-                    style={{
-                      color: C.text,
-                      fontWeight: "700",
-                      marginTop: 18,
-                      marginBottom: 8,
-                    }}
-                  >
-                    TES NOTIFIKASI PUKUL 12.00
-                  </Text>
-                  <View style={{ flexDirection: "row", gap: 8 }}>
-                    <Pressable
-                      onPress={() => void scheduleTestNoon()}
-                      disabled={!!testNoonId || !!testScheduleLoading}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 11,
-                        borderRadius: 10,
-                        alignItems: "center",
-                        backgroundColor: C.soft,
-                        borderWidth: 1,
-                        borderColor: C.border,
-                        opacity: testNoonId || testScheduleLoading ? 0.5 : 1,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: C.maroon,
-                          fontWeight: "700",
-                          textAlign: "center",
-                        }}
-                      >
-                        {testScheduleLoading === "noon"
-                          ? "Memproses..."
-                          : testNoonId
-                            ? "Aktif 12.00"
-                            : "Aktifkan 12.00"}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => void cancelTestNoon()}
-                      disabled={!testNoonId || !!testScheduleLoading}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 11,
-                        borderRadius: 10,
-                        alignItems: "center",
-                        backgroundColor: testNoonId ? C.greenBg : C.soft,
-                        borderWidth: 1,
-                        borderColor: testNoonId ? C.green : C.border,
-                        opacity: !testNoonId || testScheduleLoading ? 0.5 : 1,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: testNoonId ? C.green : C.muted,
-                          fontWeight: "700",
-                          textAlign: "center",
-                        }}
-                      >
-                        {testScheduleLoading === "cancel-noon"
-                          ? "Memproses..."
-                          : "Cancel 12.00"}
-                      </Text>
-                    </Pressable>
-                  </View>
-
-                  {/* REMOTE PUSH TOKEN REGISTRATION */}
-                  <Text
-                    style={{
-                      color: C.text,
-                      fontWeight: "700",
-                      marginTop: 22,
-                      marginBottom: 8,
-                    }}
-                  >
-                    REMOTE PUSH NOTIFICATION
-                  </Text>
-                  <View
-                    style={{
-                      backgroundColor: C.softCream,
-                      borderWidth: 1,
-                      borderColor: C.border,
-                      borderRadius: 12,
-                      padding: 12,
-                      gap: 10,
-                    }}
-                  >
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                      }}
-                    >
-                      <Text style={{ color: C.text, fontWeight: "600" }}>
-                        Status Token
-                      </Text>
-                      <View
-                        style={{
-                          backgroundColor: expoPushToken
-                            ? C.greenBg
-                            : C.yellowBg,
-                          paddingHorizontal: 10,
-                          paddingVertical: 5,
-                          borderRadius: 20,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            color: expoPushToken ? C.green : C.yellow,
-                            fontSize: 11,
-                            fontWeight: "700",
-                          }}
-                        >
-                          {expoPushToken ? "Terdaftar" : "Belum terdaftar"}
-                        </Text>
-                      </View>
-                    </View>
-                    <Text style={{ color: C.muted, fontSize: 12 }}>
-                      Expo Push Token perangkat ini
-                    </Text>
-                    <View
-                      style={{
-                        backgroundColor: C.white,
-                        borderWidth: 1,
-                        borderColor: C.border,
-                        borderRadius: 8,
-                        padding: 10,
-                      }}
-                    >
-                      <Text
-                        selectable
-                        style={{ color: C.text, fontSize: 11, lineHeight: 17 }}
-                      >
-                        {expoPushToken ??
-                          "Token belum tersedia. Daftarkan perangkat terlebih dahulu."}
-                      </Text>
-                    </View>
-                    {pushTokenError ? (
-                      <Text style={{ color: C.red, fontSize: 11 }}>
-                        {pushTokenError}
-                      </Text>
-                    ) : null}
-                    <Pressable
-                      onPress={() => void handleRegisterPushToken()}
-                      disabled={pushTokenLoading}
-                      style={{
-                        paddingVertical: 11,
-                        borderRadius: 10,
-                        alignItems: "center",
-                        backgroundColor: C.maroon,
-                        opacity: pushTokenLoading ? 0.6 : 1,
-                      }}
-                    >
-                      <Text style={{ color: C.white, fontWeight: "700" }}>
-                        {pushTokenLoading
-                          ? "Mendaftarkan..."
-                          : expoPushToken
-                            ? "Perbarui / Daftarkan Token"
-                            : "Daftarkan Push Token"}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => void handleCopyPushToken()}
-                      disabled={!expoPushToken}
-                      style={{
-                        paddingVertical: 11,
-                        borderRadius: 10,
-                        alignItems: "center",
-                        backgroundColor: C.soft,
-                        borderWidth: 1,
-                        borderColor: C.border,
-                        opacity: expoPushToken ? 1 : 0.5,
-                      }}
-                    >
-                      <Text style={{ color: C.maroon, fontWeight: "700" }}>
-                        Salin Token
-                      </Text>
-                    </Pressable>
-                  </View>
-                </>
-              ) : getCourseAttendance(selectedCourse.name) ? (
+              {getCourseAttendance(selectedCourse.name) ? (
                 <View style={styles.alreadyStatusBox}>
                   <Text style={styles.alreadyStatusText}>
                     Status: {getCourseAttendance(selectedCourse.name)}
@@ -2206,46 +1614,67 @@ export default function Dashboard() {
 
         {/* ATTENDANCE HISTORY */}
         <View style={styles.card}>
-          <View style={styles.sectionHeading}>
-            <View style={styles.sectionMark} />
-            <Text style={styles.sectionTitle}>Riwayat Presensi</Text>
-          </View>
-
-          {attendance.length === 0 ? (
-            <Text style={styles.emptyText}>Belum ada riwayat presensi.</Text>
-          ) : (
-            attendance.map((item) => (
-              <View key={item.id} style={styles.historyRow}>
-                <View style={styles.historyInfo}>
-                  <Text style={styles.historySubject}>{item.mata_kuliah}</Text>
-                  <Text style={styles.historyDate}>
-                    {new Date(item.created_at).toLocaleString("id-ID")}
-                  </Text>
-                </View>
-
-                <Text
-                  style={[
-                    styles.historyStatus,
-                    item.status === "Hadir" && styles.statusPresent,
-                    item.status === "Izin" && styles.statusPermit,
-                    item.status === "Alpha" && styles.statusAbsent,
-                  ]}
-                >
-                  {item.status}
-                </Text>
-              </View>
-            ))
-          )}
-
           <Pressable
-            style={styles.outlineButton}
-            onPress={refreshData}
-            disabled={loading}
+            onPress={() => setShowAttendanceHistory((current) => !current)}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingVertical: 4,
+            }}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showAttendanceHistory }}
           >
-            <Text style={styles.outlineButtonText}>
-              {loading ? "MEMUAT..." : "REFRESH RIWAYAT"}
+            <View style={styles.sectionHeading}>
+              <View style={styles.sectionMark} />
+              <Text style={styles.sectionTitle}>Riwayat Presensi</Text>
+            </View>
+            <Text style={{ color: C.maroon, fontSize: 18, fontWeight: "800" }}>
+              {showAttendanceHistory ? "⌃" : "⌄"}
             </Text>
           </Pressable>
+
+          {showAttendanceHistory ? (
+            <>
+              {attendance.length === 0 ? (
+                <Text style={styles.emptyText}>Belum ada riwayat presensi.</Text>
+              ) : (
+                attendance.map((item) => (
+                  <View key={item.id} style={styles.historyRow}>
+                    <View style={styles.historyInfo}>
+                      <Text style={styles.historySubject}>{item.mata_kuliah}</Text>
+                      <Text style={styles.historyDate}>
+                        {new Date(item.created_at).toLocaleString("id-ID")}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.historyStatus,
+                        item.status === "Hadir" && styles.statusPresent,
+                        item.status === "Izin" && styles.statusPermit,
+                        item.status === "Alpha" && styles.statusAbsent,
+                      ]}
+                    >
+                      {item.status}
+                    </Text>
+                  </View>
+                ))
+              )}
+              <Pressable
+                style={styles.outlineButton}
+                onPress={refreshData}
+                disabled={loading}
+              >
+                <Text style={styles.outlineButtonText}>
+                  {loading ? "MEMUAT..." : "REFRESH RIWAYAT"}
+                </Text>
+              </Pressable>
+            </>
+          ) : (
+            <Text style={styles.cardDescription}>
+              Tekan untuk melihat riwayat presensi.
+            </Text>
+          )}
         </View>
 
         {/* LEAVE HISTORY */}

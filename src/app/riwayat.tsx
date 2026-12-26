@@ -111,6 +111,7 @@ export default function Riwayat() {
   const [errorMessage, setErrorMessage] = useState("");
   const [selectedFilter, setSelectedFilter] =
     useState<FilterStatus>("Semua");
+  const [expandedCourses, setExpandedCourses] = useState<Record<string, boolean>>({});
 
   const [logoutModalVisible, setLogoutModalVisible] = useState(false);
   const [logoutLoading, setLogoutLoading] = useState(false);
@@ -256,6 +257,15 @@ export default function Riwayat() {
       (item) => item.status === selectedFilter
     );
   }, [attendance, selectedFilter]);
+
+  const groupedAttendance = useMemo(() => {
+    return filteredAttendance.reduce<Record<string, Attendance[]>>((groups, item) => {
+      const courseName = item.mata_kuliah?.trim() || "Mata Kuliah Tidak Diketahui";
+      if (!groups[courseName]) groups[courseName] = [];
+      groups[courseName].push(item);
+      return groups;
+    }, {});
+  }, [filteredAttendance]);
 
   const getStatusStyle = (status: Attendance["status"]) => {
     if (status === "Hadir") {
@@ -620,59 +630,81 @@ export default function Riwayat() {
               </View>
             ) : (
               <View style={styles.historyList}>
-                {filteredAttendance.map((item) => {
-                  const statusStyle = getStatusStyle(item.status);
+                {Object.entries(groupedAttendance).map(([courseName, records]) => {
+                  const isExpanded = expandedCourses[courseName] ?? false;
+                  const courseHadir = records.filter((item) => item.status === "Hadir").length;
+                  const courseIzin = records.filter((item) => item.status === "Izin").length;
+                  const courseAlpha = records.filter((item) => item.status === "Alpha").length;
 
                   return (
-                    <View
-                      key={item.id}
-                      style={styles.historyItem}
-                    >
-                      <View style={styles.historyItemTop}>
-                        <View style={styles.subjectIcon}>
-                          <Text style={styles.subjectIconText}>
-                            {item.mata_kuliah
-                              .trim()
-                              .charAt(0)
-                              .toUpperCase()}
+                    <View key={courseName} style={{ marginBottom: 12 }}>
+                      <Pressable
+                        onPress={() =>
+                          setExpandedCourses((previous) => ({
+                            ...previous,
+                            [courseName]: !isExpanded,
+                          }))
+                        }
+                        style={({ pressed }) => [
+                          styles.historyItem,
+                          { marginBottom: 0, borderWidth: 1, borderColor: COLORS.border },
+                          pressed && styles.buttonPressed,
+                        ]}
+                      >
+                        <View style={styles.historyItemTop}>
+                          <View style={styles.subjectIcon}>
+                            <Text style={styles.subjectIconText}>
+                              {courseName.charAt(0).toUpperCase()}
+                            </Text>
+                          </View>
+                          <View style={styles.historyInfo}>
+                            <Text style={styles.subjectName}>{courseName}</Text>
+                            <Text style={styles.dateText}>{records.length} catatan presensi</Text>
+                            <Text style={[styles.dateText, { marginTop: 4 }]}>
+                              Hadir {courseHadir} · Izin {courseIzin} · Alpha {courseAlpha}
+                            </Text>
+                          </View>
+                          <Text style={{ color: COLORS.maroon, fontSize: 20, fontWeight: "700" }}>
+                            {isExpanded ? "−" : "+"}
                           </Text>
                         </View>
+                      </Pressable>
 
-                        <View style={styles.historyInfo}>
-                          <Text style={styles.subjectName}>
-                            {item.mata_kuliah}
-                          </Text>
-
-                          <Text style={styles.dateText}>
-                            {formatDate(item.created_at)}
-                          </Text>
+                      {isExpanded && (
+                        <View style={{ paddingLeft: 12, paddingTop: 10 }}>
+                          {records.map((item) => {
+                            const statusStyle = getStatusStyle(item.status);
+                            return (
+                              <View
+                                key={item.id}
+                                style={[
+                                  styles.historyItem,
+                                  {
+                                    marginBottom: 8,
+                                    borderLeftWidth: 3,
+                                    borderLeftColor: statusStyle.color,
+                                  },
+                                ]}
+                              >
+                                <Text style={styles.dateText}>{formatDate(item.created_at)}</Text>
+                                <View style={[styles.historyBottom, { marginTop: 10 }]}>
+                                  <Text style={styles.statusLabel}>Status Kehadiran</Text>
+                                  <View
+                                    style={[
+                                      styles.statusBadge,
+                                      { backgroundColor: statusStyle.backgroundColor },
+                                    ]}
+                                  >
+                                    <Text style={[styles.statusText, { color: statusStyle.color }]}>
+                                      {item.status}
+                                    </Text>
+                                  </View>
+                                </View>
+                              </View>
+                            );
+                          })}
                         </View>
-                      </View>
-
-                      <View style={styles.historyBottom}>
-                        <Text style={styles.statusLabel}>
-                          Status Kehadiran
-                        </Text>
-
-                        <View
-                          style={[
-                            styles.statusBadge,
-                            {
-                              backgroundColor:
-                                statusStyle.backgroundColor,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.statusText,
-                              { color: statusStyle.color },
-                            ]}
-                          >
-                            {item.status}
-                          </Text>
-                        </View>
-                      </View>
+                      )}
                     </View>
                   );
                 })}
