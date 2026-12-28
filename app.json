@@ -4,21 +4,19 @@
     "slug": "attend-umm",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/images/iconAttendUMM.png",
     "scheme": "attendumm",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "id.ac.attendumm",
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/images/iconAttendUMM.png"
     },
     "android": {
       "package": "id.ac.attendumm",
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "backgroundColor": "#531C27",
+        "foregroundImage": "./assets/images/iconAttendUMM.png"
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
@@ -35,9 +33,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
-          "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "backgroundColor": "#531C27",
+          "image": "./assets/images/iconAttendUMM.png",
+          "imageWidth": 150
         }
       ],
       "expo-secure-store",
